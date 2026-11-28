@@ -13,13 +13,23 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController ipController;
+  Esp32Service? _service;
+  bool _hasEditedIp = false;
 
   @override
   void initState() {
     super.initState();
 
-    final service = context.read<Esp32Service>();
-    ipController = TextEditingController(text: service.ipAddress);
+    _service = context.read<Esp32Service>();
+    ipController = TextEditingController(text: _service!.ipAddress);
+    _service!.addListener(_syncLoadedIp);
+  }
+
+  void _syncLoadedIp() {
+    if (!mounted || _hasEditedIp || _service == null) return;
+    if (ipController.text != _service!.ipAddress) {
+      ipController.text = _service!.ipAddress;
+    }
   }
 
   Future<void> connectRobot() async {
@@ -53,6 +63,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    _service?.removeListener(_syncLoadedIp);
     ipController.dispose();
     super.dispose();
   }
@@ -91,22 +102,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     service.loading
                         ? Icons.sync
                         : service.connected
-                            ? Icons.wifi
-                            : Icons.wifi_off,
+                        ? Icons.wifi
+                        : Icons.wifi_off,
                     size: 65,
                     color: service.connected
                         ? Colors.green
                         : service.loading
-                            ? Colors.blue
-                            : Colors.orange,
+                        ? Colors.blue
+                        : Colors.orange,
                   ),
                   const SizedBox(height: 15),
                   Text(
                     service.loading
                         ? 'Connecting...'
                         : service.connected
-                            ? 'Connected'
-                            : 'Disconnected',
+                        ? 'Connected'
+                        : 'Disconnected',
                     style: const TextStyle(
                       fontSize: 21,
                       fontWeight: FontWeight.bold,
@@ -117,8 +128,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     service.connected
                         ? 'ESP32 is responding'
                         : service.loading
-                            ? 'Checking ESP32 status'
-                            : 'Waiting for ESP32 connection',
+                        ? 'Checking ESP32 status'
+                        : 'Waiting for ESP32 connection',
                     style: const TextStyle(color: Colors.white54),
                   ),
                   if (service.errorMessage != null) ...[
@@ -162,10 +173,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(height: 25),
             const Text(
               'Robot Operating Mode',
-              style: TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.bold,
-              ),
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 12),
             Container(
@@ -178,28 +186,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SegmentedButton<RobotMode>(
-                    segments: const [
-                      ButtonSegment(
-                        value: RobotMode.manual,
-                        label: Text('Manual'),
-                        icon: Icon(Icons.gamepad),
-                      ),
-                      ButtonSegment(
-                        value: RobotMode.preset,
-                        label: Text('Preset'),
-                        icon: Icon(Icons.bookmark),
-                      ),
-                      ButtonSegment(
-                        value: RobotMode.demo,
-                        label: Text('Demo'),
-                        icon: Icon(Icons.play_circle_outline),
-                      ),
-                    ],
-                    selected: {robot.mode},
-                    onSelectionChanged: (selection) {
-                      robot.setMode(selection.first);
-                    },
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<RobotMode>(
+                      segments: const [
+                        ButtonSegment(
+                          value: RobotMode.manual,
+                          label: Text('Manual'),
+                          icon: Icon(Icons.gamepad),
+                        ),
+                        ButtonSegment(
+                          value: RobotMode.preset,
+                          label: Text('Preset'),
+                          icon: Icon(Icons.bookmark),
+                        ),
+                        ButtonSegment(
+                          value: RobotMode.demo,
+                          label: Text('Demo'),
+                          icon: Icon(Icons.play_circle_outline),
+                        ),
+                      ],
+                      selected: {robot.mode},
+                      onSelectionChanged: (selection) {
+                        robot.setMode(selection.first);
+                      },
+                    ),
                   ),
                   const SizedBox(height: 14),
                   Text(
@@ -230,6 +241,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               controller: ipController,
               keyboardType: TextInputType.url,
               enabled: !service.loading,
+              onChanged: (_) => _hasEditedIp = true,
               decoration: InputDecoration(
                 hintText: '192.168.4.1',
                 prefixIcon: const Icon(Icons.router),

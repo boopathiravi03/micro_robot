@@ -12,12 +12,8 @@ void main() {
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider(
-          create: (_) => RobotProvider(),
-        ),
-        ChangeNotifierProvider(
-          create: (_) => Esp32Service(),
-        ),
+        ChangeNotifierProvider(create: (_) => RobotProvider()),
+        ChangeNotifierProvider(create: (_) => Esp32Service()),
       ],
       child: const MicroRobotApp(),
     ),
@@ -64,13 +60,8 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _selectTab(int index) async {
     await SystemChrome.setPreferredOrientations(
       index == 1
-          ? [
-              DeviceOrientation.landscapeLeft,
-              DeviceOrientation.landscapeRight,
-            ]
-          : [
-              DeviceOrientation.portraitUp,
-            ],
+          ? [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
+          : [DeviceOrientation.portraitUp],
     );
 
     if (!mounted) return;
@@ -81,12 +72,8 @@ class _MainScreenState extends State<MainScreen> {
   @override
   Widget build(BuildContext context) {
     final List<Widget> screens = [
-      DashboardScreen(
-        onNavigate: _selectTab,
-      ),
-      JoystickScreen(
-        onExit: () => _selectTab(0),
-      ),
+      DashboardScreen(onNavigate: _selectTab),
+      JoystickScreen(onExit: () => _selectTab(0)),
       const ServoScreen(),
       const SettingsScreen(),
       const PresetsScreen(),
@@ -97,36 +84,33 @@ class _MainScreenState extends State<MainScreen> {
       bottomNavigationBar: selectedIndex == 1
           ? null
           : NavigationBar(
-        backgroundColor: panel,
-        indicatorColor: blue.withValues(alpha: 0.18),
-        selectedIndex: selectedIndex,
-        onDestinationSelected: _selectTab,
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined),
-            selectedIcon: Icon(Icons.dashboard),
-            label: 'Home',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.gamepad_outlined),
-            selectedIcon: Icon(Icons.gamepad),
-            label: 'Control',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.tune),
-            label: 'Servos',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            label: 'Settings',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.bookmark_outline),
-            selectedIcon: Icon(Icons.bookmark),
-            label: 'Presets',
-          ),
-        ],
-      ),
+              backgroundColor: panel,
+              indicatorColor: blue.withValues(alpha: 0.18),
+              selectedIndex: selectedIndex,
+              onDestinationSelected: _selectTab,
+              destinations: const [
+                NavigationDestination(
+                  icon: Icon(Icons.dashboard_outlined),
+                  selectedIcon: Icon(Icons.dashboard),
+                  label: 'Home',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.gamepad_outlined),
+                  selectedIcon: Icon(Icons.gamepad),
+                  label: 'Control',
+                ),
+                NavigationDestination(icon: Icon(Icons.tune), label: 'Servos'),
+                NavigationDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  label: 'Settings',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.bookmark_outline),
+                  selectedIcon: Icon(Icons.bookmark),
+                  label: 'Presets',
+                ),
+              ],
+            ),
     );
   }
 }
@@ -134,18 +118,16 @@ class _MainScreenState extends State<MainScreen> {
 class DashboardScreen extends StatelessWidget {
   final ValueChanged<int> onNavigate;
 
-  const DashboardScreen({
-    super.key,
-    required this.onNavigate,
-  });
+  const DashboardScreen({super.key, required this.onNavigate});
 
   Widget heading(String title, String subtitle) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title,
-            style: const TextStyle(
-                fontSize: 20, fontWeight: FontWeight.bold)),
+        Text(
+          title,
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
         const SizedBox(height: 4),
         Text(subtitle, style: const TextStyle(color: muted)),
       ],
@@ -195,10 +177,10 @@ class DashboardScreen extends StatelessWidget {
     final armStatusSubtitle = robot.emergencyStopped
         ? 'Emergency Stop Active · Controls Locked'
         : robot.isDemoMode
-            ? 'Demo Mode · Simulated only'
-            : esp32.connected
-                ? 'Connected · $modeLabel'
-                : 'Awaiting ESP32 connection';
+        ? 'Demo Mode · Simulated only'
+        : esp32.connected
+        ? 'Connected · $modeLabel'
+        : 'Awaiting ESP32 connection';
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
@@ -220,13 +202,18 @@ class DashboardScreen extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('MICRO ROBOT',
-                        style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.5)),
-                    Text('Robotic Arm Controller',
-                        style: TextStyle(color: muted, fontSize: 12)),
+                    Text(
+                      'MICRO ROBOT',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1.5,
+                      ),
+                    ),
+                    Text(
+                      'Robotic Arm Controller',
+                      style: TextStyle(color: muted, fontSize: 12),
+                    ),
                   ],
                 ),
               ),
@@ -239,11 +226,15 @@ class DashboardScreen extends StatelessWidget {
 
           const SizedBox(height: 30),
 
-          const Text('Hello, Operator 👋',
-              style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold)),
+          const Text(
+            'Hello, Operator 👋',
+            style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold),
+          ),
           const SizedBox(height: 6),
-          const Text('Ready to control your robotic arm?',
-              style: TextStyle(color: muted)),
+          const Text(
+            'Ready to control your robotic arm?',
+            style: TextStyle(color: muted),
+          ),
 
           const SizedBox(height: 24),
 
@@ -265,12 +256,15 @@ class DashboardScreen extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(statusTitle,
-                            style:
-                                const TextStyle(fontWeight: FontWeight.bold)),
+                        Text(
+                          statusTitle,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
                         const SizedBox(height: 4),
-                        Text(statusSubtitle,
-                            style: const TextStyle(color: muted, fontSize: 12)),
+                        Text(
+                          statusSubtitle,
+                          style: const TextStyle(color: muted, fontSize: 12),
+                        ),
                       ],
                     ),
                   ),
@@ -301,8 +295,8 @@ class DashboardScreen extends StatelessWidget {
                           robot.isManualMode
                               ? Icons.gamepad
                               : robot.isPresetMode
-                                  ? Icons.bookmark
-                                  : Icons.play_circle_outline,
+                              ? Icons.bookmark
+                              : Icons.play_circle_outline,
                           color: blue,
                           size: 20,
                         ),
@@ -311,13 +305,17 @@ class DashboardScreen extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text('Operating Mode',
-                                  style:
-                                      TextStyle(color: muted, fontSize: 11)),
-                              Text(modeLabel,
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 13)),
+                              const Text(
+                                'Operating Mode',
+                                style: TextStyle(color: muted, fontSize: 11),
+                              ),
+                              Text(
+                                modeLabel,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -358,9 +356,10 @@ class DashboardScreen extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text('Emergency Stop',
-                                  style:
-                                      TextStyle(color: muted, fontSize: 11)),
+                              const Text(
+                                'Emergency Stop',
+                                style: TextStyle(color: muted, fontSize: 11),
+                              ),
                               Text(
                                 robot.emergencyStopped ? 'Locked' : 'Ready',
                                 style: TextStyle(
@@ -398,20 +397,31 @@ class DashboardScreen extends StatelessWidget {
             child: Stack(
               alignment: Alignment.center,
               children: [
-                Icon(Icons.settings, size: 145,
-                    color: blue.withValues(alpha: 0.07)),
+                Icon(
+                  Icons.settings,
+                  size: 145,
+                  color: blue.withValues(alpha: 0.07),
+                ),
                 Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    const Icon(Icons.precision_manufacturing,
-                        size: 85, color: blue),
+                    const Icon(
+                      Icons.precision_manufacturing,
+                      size: 85,
+                      color: blue,
+                    ),
                     const SizedBox(height: 12),
-                    const Text('ROBOTIC ARM',
-                        style: TextStyle(
-                            letterSpacing: 2,
-                            fontWeight: FontWeight.bold)),
-                    Text(armStatusSubtitle,
-                        style: const TextStyle(color: muted, fontSize: 12)),
+                    const Text(
+                      'ROBOTIC ARM',
+                      style: TextStyle(
+                        letterSpacing: 2,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      armStatusSubtitle,
+                      style: const TextStyle(color: muted, fontSize: 12),
+                    ),
                   ],
                 ),
               ],
@@ -505,11 +515,9 @@ class QuickCard extends StatelessWidget {
           children: [
             Icon(icon, color: blue, size: 27),
             const SizedBox(height: 15),
-            Text(title,
-                style: const TextStyle(fontWeight: FontWeight.bold)),
+            Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 4),
-            Text(subtitle,
-                style: const TextStyle(color: muted, fontSize: 11)),
+            Text(subtitle, style: const TextStyle(color: muted, fontSize: 11)),
           ],
         ),
       ),
@@ -523,10 +531,10 @@ class ControlScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const Center(
-      child: Text('Joystick Control - Coming Next',
-          style: TextStyle(fontSize: 18)),
+      child: Text(
+        'Joystick Control - Coming Next',
+        style: TextStyle(fontSize: 18),
+      ),
     );
   }
 }
-
-

@@ -3,11 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/servo_model.dart';
 
-enum RobotMode {
-  manual,
-  preset,
-  demo,
-}
+enum RobotMode { manual, preset, demo }
 
 class RobotProvider extends ChangeNotifier {
   static const String _modeKey = 'micro_robot_mode';
@@ -21,9 +17,15 @@ class RobotProvider extends ChangeNotifier {
   bool get isDemoMode => _mode == RobotMode.demo;
   bool get emergencyStopped => _emergencyStopped;
 
-  bool get canUseJoystick => !_emergencyStopped && (_mode == RobotMode.manual || _mode == RobotMode.demo);
-  bool get canUseServos => !_emergencyStopped && (_mode == RobotMode.manual || _mode == RobotMode.demo);
-  bool get canUsePresets => !_emergencyStopped && (_mode == RobotMode.preset || _mode == RobotMode.demo);
+  bool get canUseJoystick =>
+      !_emergencyStopped &&
+      (_mode == RobotMode.manual || _mode == RobotMode.demo);
+  bool get canUseServos =>
+      !_emergencyStopped &&
+      (_mode == RobotMode.manual || _mode == RobotMode.demo);
+  bool get canUsePresets =>
+      !_emergencyStopped &&
+      (_mode == RobotMode.preset || _mode == RobotMode.demo);
 
   Future<void> setMode(RobotMode newMode) async {
     if (_mode == newMode) return;
@@ -46,6 +48,7 @@ class RobotProvider extends ChangeNotifier {
     _emergencyStopped = false;
     notifyListeners();
   }
+
   final Map<String, double> _angles = {
     'Base': 90,
     'Shoulder': 90,
@@ -105,13 +108,9 @@ class RobotProvider extends ChangeNotifier {
 
   Map<String, double> get angles => Map.unmodifiable(_angles);
 
-  List<RobotPreset> get customPresets =>
-      List.unmodifiable(_customPresets);
+  List<RobotPreset> get customPresets => List.unmodifiable(_customPresets);
 
-  List<RobotPreset> get allPresets => [
-        ...builtInPresets,
-        ..._customPresets,
-      ];
+  List<RobotPreset> get allPresets => [...builtInPresets, ..._customPresets];
 
   RobotProvider() {
     _loadSavedMode();
@@ -144,9 +143,8 @@ class RobotProvider extends ChangeNotifier {
         ..clear()
         ..addAll(
           decoded.map(
-            (item) => RobotPreset.fromJson(
-              Map<String, dynamic>.from(item as Map),
-            ),
+            (item) =>
+                RobotPreset.fromJson(Map<String, dynamic>.from(item as Map)),
           ),
         );
       notifyListeners();
@@ -179,10 +177,13 @@ class RobotProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> saveCustomPreset(String name) async {
+  Future<bool> saveCustomPreset(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return false;
+
     final preset = RobotPreset(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
-      name: name.trim(),
+      name: trimmed,
       angles: Map<String, double>.from(_angles),
       isCustom: true,
     );
@@ -190,6 +191,7 @@ class RobotProvider extends ChangeNotifier {
     _customPresets.add(preset);
     await _savePresets();
     notifyListeners();
+    return true;
   }
 
   Future<void> deleteCustomPreset(String id) async {

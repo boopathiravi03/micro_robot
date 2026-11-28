@@ -12,11 +12,11 @@ class RobotPreset {
   });
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'angles': angles,
-        'isCustom': isCustom,
-      };
+    'id': id,
+    'name': name,
+    'angles': angles,
+    'isCustom': isCustom,
+  };
 
   factory RobotPreset.fromJson(Map<String, dynamic> json) {
     return RobotPreset(

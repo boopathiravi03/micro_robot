@@ -22,9 +22,7 @@ class PresetsScreen extends StatelessWidget {
           controller: controller,
           autofocus: true,
           maxLength: 24,
-          decoration: const InputDecoration(
-            hintText: 'Enter preset name',
-          ),
+          decoration: const InputDecoration(hintText: 'Enter preset name'),
         ),
         actions: [
           TextButton(
@@ -52,15 +50,12 @@ class PresetsScreen extends StatelessWidget {
 
     if (!context.mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$name saved successfully')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('$name saved successfully')));
   }
 
-  Future<void> _confirmDelete(
-    BuildContext context,
-    RobotPreset preset,
-  ) async {
+  Future<void> _confirmDelete(BuildContext context, RobotPreset preset) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -185,10 +180,7 @@ class PresetsScreen extends StatelessWidget {
           children: [
             const Text(
               'Preset Positions',
-              style: TextStyle(
-                fontSize: 26,
-                fontWeight: FontWeight.bold,
-              ),
+              style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 6),
             const Text(
@@ -261,8 +253,9 @@ class PresetsScreen extends StatelessWidget {
                 width: double.infinity,
                 height: 52,
                 child: ElevatedButton.icon(
-                  onPressed:
-                      canUsePresets ? () => _showSaveDialog(context) : null,
+                  onPressed: canUsePresets
+                      ? () => _showSaveDialog(context)
+                      : null,
                   icon: const Icon(Icons.add),
                   label: const Text('Save Current Position'),
                 ),
@@ -293,10 +286,7 @@ class PresetsScreen extends StatelessWidget {
                     Text(
                       'Adjust your servo angles and save them here.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white38,
-                        fontSize: 12,
-                      ),
+                      style: TextStyle(color: Colors.white38, fontSize: 12),
                     ),
                   ],
                 ),

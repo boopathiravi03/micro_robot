@@ -126,10 +126,7 @@ class ServoScreen extends StatelessWidget {
           children: [
             const Text(
               'Servo Control',
-              style: TextStyle(
-                fontSize: 26,
-                fontWeight: FontWeight.bold,
-              ),
+              style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 6),
             const Text(
@@ -171,10 +168,7 @@ class ServoScreen extends StatelessWidget {
               children: [
                 const Text(
                   'Motor Positions',
-                  style: TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.bold,
-                  ),
+                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
                 ),
                 TextButton.icon(
                   onPressed: canUseServos && !esp32.sendingCommand
@@ -202,8 +196,13 @@ class ServoScreen extends StatelessWidget {
                         ? (v) => robot.updateAngle('Base', v)
                         : null,
                     onChangeEnd: canUseServos
-                        ? (v) =>
-                            _sendServoCommand(context, robot, esp32, 'Base', v)
+                        ? (v) => _sendServoCommand(
+                            context,
+                            robot,
+                            esp32,
+                            'Base',
+                            v,
+                          )
                         : null,
                   ),
                   ServoSlider(
@@ -216,7 +215,12 @@ class ServoScreen extends StatelessWidget {
                         : null,
                     onChangeEnd: canUseServos
                         ? (v) => _sendServoCommand(
-                            context, robot, esp32, 'Shoulder', v)
+                            context,
+                            robot,
+                            esp32,
+                            'Shoulder',
+                            v,
+                          )
                         : null,
                   ),
                   ServoSlider(
@@ -229,7 +233,12 @@ class ServoScreen extends StatelessWidget {
                         : null,
                     onChangeEnd: canUseServos
                         ? (v) => _sendServoCommand(
-                            context, robot, esp32, 'Elbow', v)
+                            context,
+                            robot,
+                            esp32,
+                            'Elbow',
+                            v,
+                          )
                         : null,
                   ),
                   ServoSlider(
@@ -242,7 +251,12 @@ class ServoScreen extends StatelessWidget {
                         : null,
                     onChangeEnd: canUseServos
                         ? (v) => _sendServoCommand(
-                            context, robot, esp32, 'Wrist', v)
+                            context,
+                            robot,
+                            esp32,
+                            'Wrist',
+                            v,
+                          )
                         : null,
                   ),
                   ServoSlider(
@@ -255,7 +269,12 @@ class ServoScreen extends StatelessWidget {
                         : null,
                     onChangeEnd: canUseServos
                         ? (v) => _sendServoCommand(
-                            context, robot, esp32, 'Gripper', v)
+                            context,
+                            robot,
+                            esp32,
+                            'Gripper',
+                            v,
+                          )
                         : null,
                   ),
                 ],
@@ -264,10 +283,7 @@ class ServoScreen extends StatelessWidget {
             const SizedBox(height: 10),
             const Text(
               'These are simulated positions until connected to an ESP32.',
-              style: TextStyle(
-                color: Colors.white54,
-                fontSize: 12,
-              ),
+              style: TextStyle(color: Colors.white54, fontSize: 12),
               textAlign: TextAlign.center,
             ),
           ],

@@ -6,21 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum Esp32ConnectionState {
-  disconnected,
-  connecting,
-  connected,
-  error,
-}
+enum Esp32ConnectionState { disconnected, connecting, connected, error }
 
 class CommandResult {
   final bool success;
   final String message;
 
-  const CommandResult({
-    required this.success,
-    required this.message,
-  });
+  const CommandResult({required this.success, required this.message});
 }
 
 void showCommandFeedback(BuildContext context, CommandResult result) {
@@ -30,8 +22,9 @@ void showCommandFeedback(BuildContext context, CommandResult result) {
     ..showSnackBar(
       SnackBar(
         content: Text(result.message),
-        backgroundColor:
-            result.success ? Colors.green.shade800 : Colors.red.shade800,
+        backgroundColor: result.success
+            ? Colors.green.shade800
+            : Colors.red.shade800,
       ),
     );
 }
@@ -69,9 +62,10 @@ class Esp32Service extends ChangeNotifier {
 
   Future<bool> updateIpAddress(String value) async {
     final newIp = value.trim();
+    final parsed = InternetAddress.tryParse(newIp);
 
-    if (InternetAddress.tryParse(newIp) == null) {
-      errorMessage = 'Enter a valid IP address.';
+    if (parsed == null || parsed.type != InternetAddressType.IPv4) {
+      errorMessage = 'Enter a valid IPv4 address (e.g. 192.168.4.1).';
       notifyListeners();
       return false;
     }

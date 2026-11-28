@@ -42,10 +42,7 @@ class _CustomJoystickState extends State<CustomJoystick> {
       );
     }
 
-    final normalized = Offset(
-      delta.dx / radius,
-      -delta.dy / radius,
-    );
+    final normalized = Offset(delta.dx / radius, -delta.dy / radius);
 
     setState(() => position = normalized);
     widget.onChanged(normalized);
@@ -60,10 +57,7 @@ class _CustomJoystickState extends State<CustomJoystick> {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final size = Size(
-          constraints.maxWidth,
-          constraints.maxHeight,
-        );
+        final size = Size(constraints.maxWidth, constraints.maxHeight);
 
         return GestureDetector(
           onPanStart: widget.enabled
@@ -75,10 +69,7 @@ class _CustomJoystickState extends State<CustomJoystick> {
           onPanEnd: widget.enabled ? (_) => reset() : null,
           child: CustomPaint(
             size: size,
-            painter: JoystickPainter(
-              position,
-              enabled: widget.enabled,
-            ),
+            painter: JoystickPainter(position, enabled: widget.enabled),
           ),
         );
       },
@@ -90,10 +81,7 @@ class JoystickPainter extends CustomPainter {
   final Offset position;
   final bool enabled;
 
-  JoystickPainter(
-    this.position, {
-    this.enabled = true,
-  });
+  JoystickPainter(this.position, {this.enabled = true});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -128,23 +116,19 @@ class JoystickPainter extends CustomPainter {
 
     final knobRadius = radius * 0.30;
 
-    final knobPosition = center +
-        Offset(
-          position.dx * radius * 0.75,
-          -position.dy * radius * 0.75,
-        );
+    final knobPosition =
+        center +
+        Offset(position.dx * radius * 0.75, -position.dy * radius * 0.75);
 
     canvas.drawCircle(
       knobPosition,
       knobRadius,
-      Paint()
-        ..color = enabled ? const Color(0xFF38BDF8) : Colors.redAccent,
+      Paint()..color = enabled ? const Color(0xFF38BDF8) : Colors.redAccent,
     );
   }
 
   @override
   bool shouldRepaint(covariant JoystickPainter oldDelegate) {
-    return oldDelegate.position != position ||
-        oldDelegate.enabled != enabled;
+    return oldDelegate.position != position || oldDelegate.enabled != enabled;
   }
 }
