@@ -87,9 +87,46 @@ class PresetsScreen extends StatelessWidget {
     }
   }
 
+  void _showUnavailableMessage(BuildContext context, RobotProvider robot) {
+    final message = robot.emergencyStopped
+        ? 'Controls are locked by Emergency Stop. Resume controls on the Control screen.'
+        : 'Preset actions are disabled in Manual Mode. Switch to Preset or Demo Mode in Settings.';
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   @override
   Widget build(BuildContext context) {
     final robot = context.watch<RobotProvider>();
+    final canUsePresets = robot.canUsePresets;
+
+    final String bannerText;
+    final IconData bannerIcon;
+    final Color bannerColor;
+
+    if (robot.emergencyStopped) {
+      bannerText =
+          'Emergency Stop Active · Applying presets is locked until controls are resumed.';
+      bannerIcon = Icons.emergency;
+      bannerColor = Colors.redAccent;
+    } else if (robot.isManualMode) {
+      bannerText =
+          'Manual Mode · Preset controls are disabled. Switch to Preset or Demo Mode in Settings.';
+      bannerIcon = Icons.lock_outline;
+      bannerColor = Colors.orange;
+    } else if (robot.isDemoMode) {
+      bannerText =
+          'DEMO MODE · Preset selection updates simulated angles only. No physical hardware is moving.';
+      bannerIcon = Icons.play_circle_outline;
+      bannerColor = presetBlue;
+    } else {
+      bannerText =
+          'Preset Mode · Select a built-in or custom position to apply.';
+      bannerIcon = Icons.bookmark_outline;
+      bannerColor = presetBlue;
+    }
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -116,14 +153,14 @@ class PresetsScreen extends StatelessWidget {
                 color: presetPanel,
                 borderRadius: BorderRadius.circular(15),
               ),
-              child: const Row(
+              child: Row(
                 children: [
-                  Icon(Icons.info_outline, color: presetBlue),
-                  SizedBox(width: 10),
+                  Icon(bannerIcon, color: bannerColor),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Demo mode: preset selection changes simulated angles only.',
-                      style: TextStyle(fontSize: 12),
+                      bannerText,
+                      style: const TextStyle(fontSize: 12),
                     ),
                   ),
                 ],
@@ -142,14 +179,17 @@ class PresetsScreen extends StatelessWidget {
             ...robot.builtInPresets.map(
               (preset) => _PresetCard(
                 preset: preset,
-                onApply: () {
-                  robot.applyPreset(preset);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('${preset.name} applied'),
-                    ),
-                  );
-                },
+                onApply: canUsePresets
+                    ? () {
+                        robot.applyPreset(preset);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('${preset.name} applied'),
+                          ),
+                        );
+                      }
+                    : null,
+                onDisabledTap: () => _showUnavailableMessage(context, robot),
               ),
             ),
             const SizedBox(height: 25),
@@ -171,13 +211,19 @@ class PresetsScreen extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              height: 52,
-              child: ElevatedButton.icon(
-                onPressed: () => _showSaveDialog(context),
-                icon: const Icon(Icons.add),
-                label: const Text('Save Current Position'),
+            GestureDetector(
+              onTap: canUsePresets
+                  ? null
+                  : () => _showUnavailableMessage(context, robot),
+              child: SizedBox(
+                width: double.infinity,
+                height: 52,
+                child: ElevatedButton.icon(
+                  onPressed:
+                      canUsePresets ? () => _showSaveDialog(context) : null,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Save Current Position'),
+                ),
               ),
             ),
             const SizedBox(height: 14),
@@ -217,13 +263,18 @@ class PresetsScreen extends StatelessWidget {
               ...robot.customPresets.map(
                 (preset) => _PresetCard(
                   preset: preset,
-                  onApply: () {
-                    robot.applyPreset(preset);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('${preset.name} applied')),
-                    );
-                  },
-                  onDelete: () => _confirmDelete(context, preset),
+                  onApply: canUsePresets
+                      ? () {
+                          robot.applyPreset(preset);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('${preset.name} applied')),
+                          );
+                        }
+                      : null,
+                  onDelete: canUsePresets
+                      ? () => _confirmDelete(context, preset)
+                      : null,
+                  onDisabledTap: () => _showUnavailableMessage(context, robot),
                 ),
               ),
             const SizedBox(height: 20),
@@ -236,13 +287,15 @@ class PresetsScreen extends StatelessWidget {
 
 class _PresetCard extends StatelessWidget {
   final RobotPreset preset;
-  final VoidCallback onApply;
+  final VoidCallback? onApply;
   final VoidCallback? onDelete;
+  final VoidCallback? onDisabledTap;
 
   const _PresetCard({
     required this.preset,
     required this.onApply,
     this.onDelete,
+    this.onDisabledTap,
   });
 
   @override
@@ -325,12 +378,15 @@ class _PresetCard extends StatelessWidget {
             }).toList(),
           ),
           const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: onApply,
-              icon: const Icon(Icons.play_arrow),
-              label: const Text('Apply Position'),
+          GestureDetector(
+            onTap: onApply == null ? onDisabledTap : null,
+            child: SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: onApply,
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Apply Position'),
+              ),
             ),
           ),
         ],

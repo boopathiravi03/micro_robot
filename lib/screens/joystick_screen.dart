@@ -1,4 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../providers/robot_provider.dart';
+import '../services/esp32_service.dart';
 import '../widgets/custom_joystick.dart';
 
 const Color gameBg = Color(0xFF0B1220);
@@ -23,24 +27,33 @@ class _JoystickScreenState extends State<JoystickScreen> {
   double y = 0;
   double speed = 50;
   bool gripperOpen = true;
-  bool stopped = false;
 
-  void activateEmergencyStop() {
-    setState(() {
-      stopped = true;
-      x = 0;
-      y = 0;
-    });
-  }
+  void _showUnavailableMessage(BuildContext context, RobotProvider robot) {
+    final message = robot.emergencyStopped
+        ? 'Controls are locked. Tap RESUME CONTROLS to unlock.'
+        : 'Joystick disabled in Preset Mode. Switch to Manual or Demo Mode in Settings.';
 
-  void resumeControls() {
-    setState(() {
-      stopped = false;
-    });
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
   Widget build(BuildContext context) {
+    final robot = context.watch<RobotProvider>();
+    final esp32 = context.watch<Esp32Service>();
+    final stopped = robot.emergencyStopped;
+    final canControl = robot.canUseJoystick;
+
+    final displayX = canControl ? x : 0.0;
+    final displayY = canControl ? y : 0.0;
+
+    final modeBadgeText = switch (robot.mode) {
+      RobotMode.manual => 'MANUAL MODE',
+      RobotMode.preset => 'PRESET MODE (LOCKED)',
+      RobotMode.demo => 'DEMO MODE · SIMULATED',
+    };
+
     return SafeArea(
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -78,25 +91,31 @@ class _JoystickScreenState extends State<JoystickScreen> {
                             size: 27,
                           ),
                           const SizedBox(width: 10),
-                          const Text(
-                            'MICRO ROBOT',
-                            style: TextStyle(
-                              fontSize: 19,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 2,
+                          const Flexible(
+                            child: Text(
+                              'MICRO ROBOT',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 19,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 2,
+                              ),
                             ),
                           ),
                           const Spacer(),
-                          const Icon(
-                            Icons.wifi_off,
-                            color: Colors.orange,
+                          Icon(
+                            esp32.connected ? Icons.wifi : Icons.wifi_off,
+                            color:
+                                esp32.connected ? Colors.green : Colors.orange,
                             size: 18,
                           ),
                           const SizedBox(width: 5),
-                          const Text(
-                            'OFFLINE',
+                          Text(
+                            esp32.connected ? 'CONNECTED' : 'OFFLINE',
                             style: TextStyle(
-                              color: Colors.orange,
+                              color: esp32.connected
+                                  ? Colors.green
+                                  : Colors.orange,
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
                             ),
@@ -104,16 +123,21 @@ class _JoystickScreenState extends State<JoystickScreen> {
                         ],
                       ),
 
-                      const Align(
+                      Align(
                         alignment: Alignment.centerLeft,
                         child: Padding(
-                          padding: EdgeInsets.only(left: 12),
+                          padding: const EdgeInsets.only(left: 12),
                           child: Text(
-                            'GAMING CONTROL MODE',
+                            modeBadgeText,
                             style: TextStyle(
-                              color: gameMuted,
+                              color: robot.isPresetMode
+                                  ? Colors.orange
+                                  : robot.isDemoMode
+                                      ? gameBlue
+                                      : gameMuted,
                               fontSize: 10,
-                              letterSpacing: 2,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1.5,
                             ),
                           ),
                         ),
@@ -133,24 +157,29 @@ class _JoystickScreenState extends State<JoystickScreen> {
 
                       Expanded(
                         child: Center(
-                          child: SizedBox(
-                            width: joystickSize,
-                            height: joystickSize,
-                            child: CustomJoystick(
-                              enabled: !stopped,
-                              onChanged: (value) {
-                                setState(() {
-                                  x = value.dx;
-                                  y = value.dy;
-                                });
-                              },
+                          child: GestureDetector(
+                            onTap: canControl
+                                ? null
+                                : () => _showUnavailableMessage(context, robot),
+                            child: SizedBox(
+                              width: joystickSize,
+                              height: joystickSize,
+                              child: CustomJoystick(
+                                enabled: canControl,
+                                onChanged: (value) {
+                                  setState(() {
+                                    x = value.dx;
+                                    y = value.dy;
+                                  });
+                                },
+                              ),
                             ),
                           ),
                         ),
                       ),
 
                       Text(
-                        'X: ${x.toStringAsFixed(2)}    Y: ${y.toStringAsFixed(2)}',
+                        'X: ${displayX.toStringAsFixed(2)}    Y: ${displayY.toStringAsFixed(2)}',
                         style: const TextStyle(
                           color: gameMuted,
                           fontSize: 13,
@@ -186,60 +215,65 @@ class _JoystickScreenState extends State<JoystickScreen> {
 
                       // SPEED CONTROL
 
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: gamePanel,
-                          borderRadius: BorderRadius.circular(15),
-                          border: Border.all(color: Colors.white10),
-                        ),
-                        child: Column(
-                          children: [
-                            Row(
-                              children: [
-                                const Icon(
-                                  Icons.speed,
-                                  color: gameBlue,
-                                  size: 20,
-                                ),
-                                const SizedBox(width: 9),
-                                const Expanded(
-                                  child: Text(
-                                    'MOVEMENT SPEED',
-                                    style: TextStyle(
-                                      fontSize: 11,
+                      GestureDetector(
+                        onTap: canControl
+                            ? null
+                            : () => _showUnavailableMessage(context, robot),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: gamePanel,
+                            borderRadius: BorderRadius.circular(15),
+                            border: Border.all(color: Colors.white10),
+                          ),
+                          child: Column(
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(
+                                    Icons.speed,
+                                    color: gameBlue,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 9),
+                                  const Expanded(
+                                    child: Text(
+                                      'MOVEMENT SPEED',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    '${speed.round()}%',
+                                    style: const TextStyle(
+                                      color: gameBlue,
                                       fontWeight: FontWeight.bold,
                                     ),
                                   ),
-                                ),
-                                Text(
-                                  '${speed.round()}%',
-                                  style: const TextStyle(
-                                    color: gameBlue,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            SizedBox(
-                              height: 35,
-                              child: Slider(
-                                value: speed,
-                                min: 10,
-                                max: 100,
-                                divisions: 9,
-                                activeColor: gameBlue,
-                                onChanged: stopped
-                                    ? null
-                                    : (value) {
-                                        setState(() => speed = value);
-                                      },
+                                ],
                               ),
-                            ),
-                          ],
+                              SizedBox(
+                                height: 35,
+                                child: Slider(
+                                  value: speed,
+                                  min: 10,
+                                  max: 100,
+                                  divisions: 9,
+                                  activeColor: gameBlue,
+                                  onChanged: canControl
+                                      ? (value) {
+                                          setState(() => speed = value);
+                                        }
+                                      : null,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
 
@@ -247,71 +281,81 @@ class _JoystickScreenState extends State<JoystickScreen> {
 
                       // GRIPPER CONTROL
 
-                      Container(
-                        padding: const EdgeInsets.all(13),
-                        decoration: BoxDecoration(
-                          color: gamePanel,
-                          borderRadius: BorderRadius.circular(15),
-                          border: Border.all(color: Colors.white10),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'GRIPPER CONTROL',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
+                      GestureDetector(
+                        onTap: canControl
+                            ? null
+                            : () => _showUnavailableMessage(context, robot),
+                        child: Container(
+                          padding: const EdgeInsets.all(13),
+                          decoration: BoxDecoration(
+                            color: gamePanel,
+                            borderRadius: BorderRadius.circular(15),
+                            border: Border.all(color: Colors.white10),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'GRIPPER CONTROL',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
-                            ),
-
-                            const SizedBox(height: 10),
-
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _button(
-                                    'OPEN',
-                                    Icons.open_in_full,
-                                    gripperOpen,
-                                    !stopped,
-                                    () {
-                                      setState(() {
-                                        gripperOpen = true;
-                                      });
-                                    },
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _button(
+                                      'OPEN',
+                                      Icons.open_in_full,
+                                      gripperOpen,
+                                      canControl,
+                                      () {
+                                        setState(() {
+                                          gripperOpen = true;
+                                        });
+                                      },
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: _button(
-                                    'CLOSE',
-                                    Icons.close_fullscreen,
-                                    !gripperOpen,
-                                    !stopped,
-                                    () {
-                                      setState(() {
-                                        gripperOpen = false;
-                                      });
-                                    },
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: _button(
+                                      'CLOSE',
+                                      Icons.close_fullscreen,
+                                      !gripperOpen,
+                                      canControl,
+                                      () {
+                                        setState(() {
+                                          gripperOpen = false;
+                                        });
+                                      },
+                                    ),
                                   ),
-                                ),
-                              ],
-                            ),
-                          ],
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
 
                       const SizedBox(height: 12),
 
-                      // STOP BUTTON
+                      // EMERGENCY STOP / RESUME BUTTON
 
                       SizedBox(
                         width: double.infinity,
                         height: 48,
                         child: ElevatedButton.icon(
-                          onPressed:
-                              stopped ? resumeControls : activateEmergencyStop,
+                          onPressed: stopped
+                              ? robot.resumeControls
+                              : () {
+                                  setState(() {
+                                    x = 0;
+                                    y = 0;
+                                  });
+                                  robot.activateEmergencyStop();
+                                },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: stopped
                                 ? Colors.green.shade800
@@ -335,9 +379,21 @@ class _JoystickScreenState extends State<JoystickScreen> {
                         const Padding(
                           padding: EdgeInsets.only(top: 8),
                           child: Text(
-                            'CONTROLS LOCKED · EMERGENCY STOP ACTIVE',
+                            'CONTROLS LOCKED · SIMULATED STOP ACTIVE',
                             style: TextStyle(
                               color: Colors.redAccent,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        )
+                      else if (robot.isPresetMode)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8),
+                          child: Text(
+                            'PRESET MODE · JOYSTICK LOCKED',
+                            style: TextStyle(
+                              color: Colors.orange,
                               fontSize: 10,
                               fontWeight: FontWeight.bold,
                             ),

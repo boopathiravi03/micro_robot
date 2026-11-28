@@ -10,14 +10,40 @@ enum RobotMode {
 }
 
 class RobotProvider extends ChangeNotifier {
+  static const String _modeKey = 'micro_robot_mode';
+
   RobotMode _mode = RobotMode.demo;
+  bool _emergencyStopped = false;
 
   RobotMode get mode => _mode;
+  bool get isManualMode => _mode == RobotMode.manual;
+  bool get isPresetMode => _mode == RobotMode.preset;
+  bool get isDemoMode => _mode == RobotMode.demo;
+  bool get emergencyStopped => _emergencyStopped;
 
-  void setMode(RobotMode newMode) {
+  bool get canUseJoystick => !_emergencyStopped && (_mode == RobotMode.manual || _mode == RobotMode.demo);
+  bool get canUseServos => !_emergencyStopped && (_mode == RobotMode.manual || _mode == RobotMode.demo);
+  bool get canUsePresets => !_emergencyStopped && (_mode == RobotMode.preset || _mode == RobotMode.demo);
+
+  Future<void> setMode(RobotMode newMode) async {
     if (_mode == newMode) return;
 
     _mode = newMode;
+    notifyListeners();
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_modeKey, newMode.name);
+  }
+
+  void activateEmergencyStop() {
+    if (_emergencyStopped) return;
+    _emergencyStopped = true;
+    notifyListeners();
+  }
+
+  void resumeControls() {
+    if (!_emergencyStopped) return;
+    _emergencyStopped = false;
     notifyListeners();
   }
   final Map<String, double> _angles = {
@@ -88,7 +114,22 @@ class RobotProvider extends ChangeNotifier {
       ];
 
   RobotProvider() {
+    _loadSavedMode();
     loadCustomPresets();
+  }
+
+  Future<void> _loadSavedMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getString(_modeKey);
+    if (stored == null) return;
+
+    for (final value in RobotMode.values) {
+      if (value.name == stored) {
+        _mode = value;
+        notifyListeners();
+        break;
+      }
+    }
   }
 
   Future<void> loadCustomPresets() async {

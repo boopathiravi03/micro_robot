@@ -5,7 +5,7 @@ class ServoSlider extends StatelessWidget {
   final String description;
   final IconData icon;
   final double angle;
-  final ValueChanged<double> onChanged;
+  final ValueChanged<double>? onChanged;
 
   const ServoSlider({
     super.key,
@@ -18,6 +18,9 @@ class ServoSlider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final enabled = onChanged != null;
+    final accent = enabled ? const Color(0xFF38BDF8) : Colors.white38;
+
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(16),
@@ -33,10 +36,10 @@ class ServoSlider extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.all(11),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF38BDF8).withValues(alpha: 0.12),
+                  color: accent.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(icon, color: const Color(0xFF38BDF8)),
+                child: Icon(icon, color: accent),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -45,9 +48,10 @@ class ServoSlider extends StatelessWidget {
                   children: [
                     Text(
                       name,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 16,
+                        color: enabled ? Colors.white : Colors.white54,
                       ),
                     ),
                     Text(
@@ -62,8 +66,8 @@ class ServoSlider extends StatelessWidget {
               ),
               Text(
                 '${angle.round()}°',
-                style: const TextStyle(
-                  color: Color(0xFF38BDF8),
+                style: TextStyle(
+                  color: accent,
                   fontSize: 20,
                   fontWeight: FontWeight.bold,
                 ),
