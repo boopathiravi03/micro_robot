@@ -2,22 +2,62 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
+enum Esp32ConnectionState {
+  disconnected,
+  connecting,
+  connected,
+  error,
+}
+
+class CommandResult {
+  final bool success;
+  final String message;
+
+  const CommandResult({
+    required this.success,
+    required this.message,
+  });
+}
+
+void showCommandFeedback(BuildContext context, CommandResult result) {
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text(result.message),
+        backgroundColor:
+            result.success ? Colors.green.shade800 : Colors.red.shade800,
+      ),
+    );
+}
 
 class Esp32Service extends ChangeNotifier {
   static const String defaultIp = '192.168.4.1';
   static const String _ipKey = 'micro_robot_esp32_ip';
 
+  final http.Client _client;
+
   String ipAddress = defaultIp;
   bool connected = false;
   bool loading = false;
+  bool sendingCommand = false;
   String? errorMessage;
 
   String get baseUrl => 'http://$ipAddress';
 
-  Esp32Service() {
+  Esp32ConnectionState get connectionState {
+    if (loading) return Esp32ConnectionState.connecting;
+    if (connected) return Esp32ConnectionState.connected;
+    if (errorMessage != null) return Esp32ConnectionState.error;
+    return Esp32ConnectionState.disconnected;
+  }
+
+  Esp32Service({http.Client? client}) : _client = client ?? http.Client() {
     _loadSavedIp();
   }
 
@@ -54,7 +94,7 @@ class Esp32Service extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final response = await http
+      final response = await _client
           .get(Uri.parse('$baseUrl/status'))
           .timeout(const Duration(seconds: 4));
 
@@ -87,24 +127,53 @@ class Esp32Service extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> sendCommand(Map<String, dynamic> command) async {
+  Future<CommandResult> sendCommand(Map<String, dynamic> command) async {
     if (!connected) {
-      throw Exception('ESP32 is not connected.');
+      return const CommandResult(
+        success: false,
+        message: 'ESP32 is not connected.',
+      );
     }
 
-    final response = await http
-        .post(
-          Uri.parse('$baseUrl/control'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode(command),
-        )
-        .timeout(const Duration(seconds: 3));
+    sendingCommand = true;
+    notifyListeners();
 
-    if (response.statusCode != 200) {
+    try {
+      final response = await _client
+          .post(
+            Uri.parse('$baseUrl/control'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(command),
+          )
+          .timeout(const Duration(seconds: 3));
+
+      if (response.statusCode == 200) {
+        errorMessage = null;
+        return const CommandResult(
+          success: true,
+          message: 'Command confirmed by ESP32.',
+        );
+      }
+
       connected = false;
-      errorMessage = 'Connection lost while sending command.';
+      errorMessage =
+          'ESP32 returned status ${response.statusCode}. Connection lost.';
+      return CommandResult(success: false, message: errorMessage!);
+    } on TimeoutException {
+      connected = false;
+      errorMessage = 'Command timed out. Check Wi-Fi and ESP32.';
+      return CommandResult(success: false, message: errorMessage!);
+    } on SocketException {
+      connected = false;
+      errorMessage = 'Could not reach ESP32. Connection lost.';
+      return CommandResult(success: false, message: errorMessage!);
+    } catch (_) {
+      connected = false;
+      errorMessage = 'Command failed. Check ESP32 connection.';
+      return CommandResult(success: false, message: errorMessage!);
+    } finally {
+      sendingCommand = false;
       notifyListeners();
-      throw Exception(errorMessage);
     }
   }
 }

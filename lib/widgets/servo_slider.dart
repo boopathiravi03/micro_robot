@@ -6,6 +6,7 @@ class ServoSlider extends StatelessWidget {
   final IconData icon;
   final double angle;
   final ValueChanged<double>? onChanged;
+  final ValueChanged<double>? onChangeEnd;
 
   const ServoSlider({
     super.key,
@@ -14,6 +15,7 @@ class ServoSlider extends StatelessWidget {
     required this.icon,
     required this.angle,
     required this.onChanged,
+    this.onChangeEnd,
   });
 
   @override
@@ -81,6 +83,7 @@ class ServoSlider extends StatelessWidget {
             divisions: 180,
             activeColor: const Color(0xFF38BDF8),
             onChanged: onChanged,
+            onChangeEnd: onChangeEnd,
           ),
           const Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,

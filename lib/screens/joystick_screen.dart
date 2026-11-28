@@ -23,10 +23,92 @@ class JoystickScreen extends StatefulWidget {
 }
 
 class _JoystickScreenState extends State<JoystickScreen> {
+  static const Duration _joystickThrottle = Duration(milliseconds: 120);
+
   double x = 0;
   double y = 0;
   double speed = 50;
   bool gripperOpen = true;
+  DateTime? _lastJoystickSentAt;
+
+  Future<void> _sendJoystickCommand(
+    RobotProvider robot,
+    Esp32Service esp32,
+    Offset value,
+  ) async {
+    if (robot.isDemoMode || !robot.canUseJoystick || !esp32.connected) return;
+
+    final isNeutral = value == Offset.zero;
+    final now = DateTime.now();
+    if (!isNeutral &&
+        _lastJoystickSentAt != null &&
+        now.difference(_lastJoystickSentAt!) < _joystickThrottle) {
+      return;
+    }
+
+    _lastJoystickSentAt = now;
+    final result = await esp32.sendCommand({
+      'type': 'joystick',
+      'x': double.parse(value.dx.toStringAsFixed(2)),
+      'y': double.parse(value.dy.toStringAsFixed(2)),
+      'speed': speed.round(),
+    });
+
+    if (!result.success && mounted) {
+      showCommandFeedback(context, result);
+    }
+  }
+
+  Future<void> _sendGripperCommand(
+    RobotProvider robot,
+    Esp32Service esp32,
+    bool open,
+  ) async {
+    setState(() {
+      gripperOpen = open;
+    });
+
+    if (robot.isDemoMode || !robot.canUseJoystick) return;
+
+    if (!esp32.connected) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'ESP32 not connected. Connect in Settings to send hardware commands.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    final result = await esp32.sendCommand({
+      'type': 'gripper',
+      'open': open,
+    });
+    if (mounted) {
+      showCommandFeedback(context, result);
+    }
+  }
+
+  Future<void> _handleEmergencyStop(
+    RobotProvider robot,
+    Esp32Service esp32,
+  ) async {
+    setState(() {
+      x = 0;
+      y = 0;
+    });
+    robot.activateEmergencyStop();
+
+    if (!robot.isDemoMode && esp32.connected) {
+      final result = await esp32.sendCommand({'type': 'emergency_stop'});
+      if (!result.success && mounted) {
+        showCommandFeedback(context, result);
+      }
+    }
+  }
 
   void _showUnavailableMessage(BuildContext context, RobotProvider robot) {
     final message = robot.emergencyStopped
@@ -171,6 +253,7 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                     x = value.dx;
                                     y = value.dy;
                                   });
+                                  _sendJoystickCommand(robot, esp32, value);
                                 },
                               ),
                             ),
@@ -311,11 +394,8 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                       Icons.open_in_full,
                                       gripperOpen,
                                       canControl,
-                                      () {
-                                        setState(() {
-                                          gripperOpen = true;
-                                        });
-                                      },
+                                      () => _sendGripperCommand(
+                                          robot, esp32, true),
                                     ),
                                   ),
                                   const SizedBox(width: 10),
@@ -325,11 +405,8 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                       Icons.close_fullscreen,
                                       !gripperOpen,
                                       canControl,
-                                      () {
-                                        setState(() {
-                                          gripperOpen = false;
-                                        });
-                                      },
+                                      () => _sendGripperCommand(
+                                          robot, esp32, false),
                                     ),
                                   ),
                                 ],
@@ -349,13 +426,7 @@ class _JoystickScreenState extends State<JoystickScreen> {
                         child: ElevatedButton.icon(
                           onPressed: stopped
                               ? robot.resumeControls
-                              : () {
-                                  setState(() {
-                                    x = 0;
-                                    y = 0;
-                                  });
-                                  robot.activateEmergencyStop();
-                                },
+                              : () => _handleEmergencyStop(robot, esp32),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: stopped
                                 ? Colors.green.shade800

@@ -17,6 +17,73 @@ class ServoScreen extends StatelessWidget {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _sendServoCommand(
+    BuildContext context,
+    RobotProvider robot,
+    Esp32Service esp32,
+    String servo,
+    double angle,
+  ) async {
+    if (robot.isDemoMode || !robot.canUseServos) return;
+
+    if (!esp32.connected) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'ESP32 not connected. Connect in Settings to send hardware commands.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    final result = await esp32.sendCommand({
+      'type': 'servo',
+      'servo': servo,
+      'angle': angle.round(),
+    });
+
+    if (context.mounted) {
+      showCommandFeedback(context, result);
+    }
+  }
+
+  Future<void> _handleReset(
+    BuildContext context,
+    RobotProvider robot,
+    Esp32Service esp32,
+  ) async {
+    if (!robot.canUseServos) return;
+
+    if (robot.isDemoMode) {
+      robot.resetAngles();
+      return;
+    }
+
+    if (!esp32.connected) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'ESP32 not connected. Connect in Settings to send hardware commands.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    final result = await esp32.sendCommand({'type': 'reset'});
+    if (result.success) {
+      robot.resetAngles();
+    }
+    if (context.mounted) {
+      showCommandFeedback(context, result);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final robot = context.watch<RobotProvider>();
@@ -46,7 +113,7 @@ class ServoScreen extends StatelessWidget {
     } else {
       bannerText = esp32.connected
           ? 'Manual Mode · ESP32 connected'
-          : 'Manual Mode · ESP32 disconnected';
+          : 'Manual Mode · ESP32 disconnected (Connect in Settings)';
       bannerIcon = esp32.connected ? Icons.wifi : Icons.wifi_off;
       bannerColor = esp32.connected ? Colors.green : Colors.orange;
     }
@@ -78,11 +145,20 @@ class ServoScreen extends StatelessWidget {
               ),
               child: Row(
                 children: [
-                  Icon(bannerIcon, color: bannerColor),
+                  if (esp32.sendingCommand)
+                    const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    Icon(bannerIcon, color: bannerColor),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      bannerText,
+                      esp32.sendingCommand
+                          ? 'Sending command to ESP32...'
+                          : bannerText,
                       style: const TextStyle(fontSize: 13),
                     ),
                   ),
@@ -101,7 +177,9 @@ class ServoScreen extends StatelessWidget {
                   ),
                 ),
                 TextButton.icon(
-                  onPressed: canUseServos ? robot.resetAngles : null,
+                  onPressed: canUseServos && !esp32.sendingCommand
+                      ? () => _handleReset(context, robot, esp32)
+                      : null,
                   icon: const Icon(Icons.refresh),
                   label: const Text('Reset'),
                 ),
@@ -123,6 +201,10 @@ class ServoScreen extends StatelessWidget {
                     onChanged: canUseServos
                         ? (v) => robot.updateAngle('Base', v)
                         : null,
+                    onChangeEnd: canUseServos
+                        ? (v) =>
+                            _sendServoCommand(context, robot, esp32, 'Base', v)
+                        : null,
                   ),
                   ServoSlider(
                     name: 'Shoulder',
@@ -131,6 +213,10 @@ class ServoScreen extends StatelessWidget {
                     angle: angles['Shoulder']!,
                     onChanged: canUseServos
                         ? (v) => robot.updateAngle('Shoulder', v)
+                        : null,
+                    onChangeEnd: canUseServos
+                        ? (v) => _sendServoCommand(
+                            context, robot, esp32, 'Shoulder', v)
                         : null,
                   ),
                   ServoSlider(
@@ -141,6 +227,10 @@ class ServoScreen extends StatelessWidget {
                     onChanged: canUseServos
                         ? (v) => robot.updateAngle('Elbow', v)
                         : null,
+                    onChangeEnd: canUseServos
+                        ? (v) => _sendServoCommand(
+                            context, robot, esp32, 'Elbow', v)
+                        : null,
                   ),
                   ServoSlider(
                     name: 'Wrist',
@@ -149,6 +239,10 @@ class ServoScreen extends StatelessWidget {
                     angle: angles['Wrist']!,
                     onChanged: canUseServos
                         ? (v) => robot.updateAngle('Wrist', v)
+                        : null,
+                    onChangeEnd: canUseServos
+                        ? (v) => _sendServoCommand(
+                            context, robot, esp32, 'Wrist', v)
                         : null,
                   ),
                   ServoSlider(
@@ -159,14 +253,17 @@ class ServoScreen extends StatelessWidget {
                     onChanged: canUseServos
                         ? (v) => robot.updateAngle('Gripper', v)
                         : null,
+                    onChangeEnd: canUseServos
+                        ? (v) => _sendServoCommand(
+                            context, robot, esp32, 'Gripper', v)
+                        : null,
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 10),
             const Text(
-              'These are simulated positions. Hardware movement '
-              'will be enabled after ESP32 integration.',
+              'These are simulated positions until connected to an ESP32.',
               style: TextStyle(
                 color: Colors.white54,
                 fontSize: 12,

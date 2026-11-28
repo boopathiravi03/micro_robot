@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/servo_model.dart';
 import '../providers/robot_provider.dart';
+import '../services/esp32_service.dart';
 
 const Color presetPanel = Color(0xFF151F30);
 const Color presetBlue = Color(0xFF38BDF8);
@@ -97,9 +98,57 @@ class PresetsScreen extends StatelessWidget {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _applyPreset(
+    BuildContext context,
+    RobotProvider robot,
+    Esp32Service esp32,
+    RobotPreset preset,
+  ) async {
+    if (!robot.canUsePresets) return;
+
+    if (robot.isDemoMode) {
+      robot.applyPreset(preset);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('${preset.name} applied (Demo Mode)')),
+        );
+      return;
+    }
+
+    if (!esp32.connected) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'ESP32 not connected. Connect in Settings before applying preset to hardware.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    final result = await esp32.sendCommand({
+      'type': 'preset',
+      'id': preset.id,
+      'name': preset.name,
+      'angles': preset.angles,
+    });
+
+    if (result.success) {
+      robot.applyPreset(preset);
+    }
+
+    if (context.mounted) {
+      showCommandFeedback(context, result);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final robot = context.watch<RobotProvider>();
+    final esp32 = context.watch<Esp32Service>();
     final canUsePresets = robot.canUsePresets;
 
     final String bannerText;
@@ -179,15 +228,8 @@ class PresetsScreen extends StatelessWidget {
             ...robot.builtInPresets.map(
               (preset) => _PresetCard(
                 preset: preset,
-                onApply: canUsePresets
-                    ? () {
-                        robot.applyPreset(preset);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('${preset.name} applied'),
-                          ),
-                        );
-                      }
+                onApply: canUsePresets && !esp32.sendingCommand
+                    ? () => _applyPreset(context, robot, esp32, preset)
                     : null,
                 onDisabledTap: () => _showUnavailableMessage(context, robot),
               ),
@@ -263,13 +305,8 @@ class PresetsScreen extends StatelessWidget {
               ...robot.customPresets.map(
                 (preset) => _PresetCard(
                   preset: preset,
-                  onApply: canUsePresets
-                      ? () {
-                          robot.applyPreset(preset);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('${preset.name} applied')),
-                          );
-                        }
+                  onApply: canUsePresets && !esp32.sendingCommand
+                      ? () => _applyPreset(context, robot, esp32, preset)
                       : null,
                   onDelete: canUsePresets
                       ? () => _confirmDelete(context, preset)

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -39,7 +41,6 @@ void main() {
     await provider1.setMode(RobotMode.manual);
     expect(provider1.mode, RobotMode.manual);
 
-    // Simulate app restart with a new provider instance
     final provider2 = RobotProvider();
     await Future<void>.delayed(Duration.zero);
     expect(provider2.mode, RobotMode.manual);
@@ -65,7 +66,6 @@ void main() {
     expect(robot.canUseServos, false);
     expect(robot.canUsePresets, false);
 
-    // Switching modes must NOT clear Emergency Stop
     await robot.setMode(RobotMode.manual);
     expect(robot.emergencyStopped, true);
     expect(robot.canUseJoystick, false);
@@ -75,11 +75,10 @@ void main() {
     expect(robot.emergencyStopped, true);
     expect(robot.canUsePresets, false);
 
-    // Only explicit resume unlocks
     robot.resumeControls();
     expect(robot.emergencyStopped, false);
     expect(robot.canUsePresets, true);
-    expect(robot.canUseJoystick, false); // still locked because mode is preset
+    expect(robot.canUseJoystick, false);
   });
 
   testWidgets('Mode restrictions are enforced on Joystick, Servo, and Presets screens',
@@ -98,14 +97,12 @@ void main() {
       );
     }
 
-    // 1. Demo mode: all three screens show DEMO MODE indicator and controls enabled
     await tester.pumpWidget(wrap(const ServoScreen()));
     expect(find.textContaining('DEMO MODE'), findsOneWidget);
 
     await tester.pumpWidget(wrap(const PresetsScreen()));
     expect(find.textContaining('DEMO MODE'), findsOneWidget);
 
-    // 2. Preset mode: Joystick & Servo sliders disabled
     await robot.setMode(RobotMode.preset);
     await tester.pumpWidget(wrap(JoystickScreen(onExit: () {})));
     expect(find.text('PRESET MODE · JOYSTICK LOCKED'), findsOneWidget);
@@ -115,7 +112,6 @@ void main() {
     final slider = tester.widget<Slider>(find.byType(Slider).first);
     expect(slider.onChanged, isNull);
 
-    // 3. Manual mode: Presets disabled, Servo sliders enabled
     await robot.setMode(RobotMode.manual);
     await tester.pumpWidget(wrap(const PresetsScreen()));
     expect(find.textContaining('Preset controls are disabled'), findsOneWidget);
@@ -125,5 +121,147 @@ void main() {
     await tester.pumpWidget(wrap(const ServoScreen()));
     final enabledSlider = tester.widget<Slider>(find.byType(Slider).first);
     expect(enabledSlider.onChanged, isNotNull);
+  });
+
+  testWidgets('Dashboard reflects ESP32 connection state, mode, IP, and Emergency Stop',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    int statusCode = 200;
+    final mockClient = MockClient((request) async {
+      return http.Response('ok', statusCode);
+    });
+
+    final robot = RobotProvider();
+    final esp32 = Esp32Service(client: mockClient);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: robot),
+          ChangeNotifierProvider.value(value: esp32),
+        ],
+        child: MaterialApp(
+          home: Scaffold(body: DashboardScreen(onNavigate: (_) {})),
+        ),
+      ),
+    );
+
+    expect(find.text('ESP32 Disconnected'), findsOneWidget);
+    expect(find.textContaining('192.168.4.1'), findsOneWidget);
+    expect(find.text('Demo Mode'), findsOneWidget);
+    expect(find.text('Ready'), findsOneWidget);
+
+    await esp32.connect();
+    await tester.pump();
+    expect(find.text('ESP32 Connected'), findsOneWidget);
+
+    await robot.setMode(RobotMode.manual);
+    robot.activateEmergencyStop();
+    await tester.pump();
+    expect(find.text('Manual Mode'), findsOneWidget);
+    expect(find.text('Locked'), findsOneWidget);
+
+    statusCode = 500;
+    await esp32.connect();
+    await tester.pump();
+    expect(find.text('Connection Error'), findsOneWidget);
+    expect(find.textContaining('status 500'), findsOneWidget);
+  });
+
+  testWidgets('Demo Mode never sends HTTP commands and disconnected hardware blocks commands',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    int controlCalls = 0;
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/status') return http.Response('ok', 200);
+      if (request.url.path == '/control') controlCalls++;
+      return http.Response('ok', 200);
+    });
+
+    final robot = RobotProvider();
+    final esp32 = Esp32Service(client: mockClient);
+    await esp32.connect();
+
+    // Demo Mode: applying a preset or tapping gripper must not send /control
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: robot),
+          ChangeNotifierProvider.value(value: esp32),
+        ],
+        child: const MaterialApp(home: Scaffold(body: PresetsScreen())),
+      ),
+    );
+
+    await tester.tap(find.text('Apply Position').first);
+    await tester.pump();
+    expect(controlCalls, 0);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: robot),
+          ChangeNotifierProvider.value(value: esp32),
+        ],
+        child: MaterialApp(home: Scaffold(body: JoystickScreen(onExit: () {}))),
+      ),
+    );
+    await tester.tap(find.text('CLOSE'));
+    await tester.pump();
+    expect(controlCalls, 0);
+
+    // Disconnected hardware in Manual Mode prevents real commands
+    esp32.disconnect();
+    await robot.setMode(RobotMode.manual);
+    await tester.pump();
+    await tester.tap(find.text('OPEN'));
+    await tester.pump();
+    expect(controlCalls, 0);
+    expect(find.textContaining('ESP32 not connected'), findsOneWidget);
+  });
+
+  testWidgets('Failed HTTP command displays error and updates connection state; Emergency Stop blocks movement',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    int controlCalls = 0;
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/status') return http.Response('ok', 200);
+      if (request.url.path == '/control') {
+        controlCalls++;
+        return http.Response('error', 503);
+      }
+      return http.Response('ok', 200);
+    });
+
+    final robot = RobotProvider();
+    final esp32 = Esp32Service(client: mockClient);
+    await esp32.connect();
+    await robot.setMode(RobotMode.manual);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: robot),
+          ChangeNotifierProvider.value(value: esp32),
+        ],
+        child: MaterialApp(home: Scaffold(body: JoystickScreen(onExit: () {}))),
+      ),
+    );
+
+    // Failed HTTP command shows error and marks disconnected
+    await tester.tap(find.text('CLOSE'));
+    await tester.pumpAndSettle();
+    expect(controlCalls, 1);
+    expect(esp32.connected, false);
+    expect(esp32.connectionState, Esp32ConnectionState.error);
+    expect(find.textContaining('status 503'), findsOneWidget);
+
+    // Reconnect, then activate Emergency Stop -> movement commands are blocked
+    await esp32.connect();
+    robot.activateEmergencyStop();
+    await tester.pump();
+    await tester.tap(find.text('OPEN'));
+    await tester.pump();
+    expect(controlCalls, 1);
   });
 }

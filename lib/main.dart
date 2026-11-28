@@ -154,6 +154,52 @@ class DashboardScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final esp32 = context.watch<Esp32Service>();
+    final robot = context.watch<RobotProvider>();
+
+    final String statusTitle;
+    final String statusSubtitle;
+    final IconData statusIcon;
+    final Color statusColor;
+
+    switch (esp32.connectionState) {
+      case Esp32ConnectionState.connecting:
+        statusTitle = 'Connecting to ESP32...';
+        statusSubtitle = 'IP: ${esp32.ipAddress} · Checking /status';
+        statusIcon = Icons.sync;
+        statusColor = blue;
+      case Esp32ConnectionState.connected:
+        statusTitle = 'ESP32 Connected';
+        statusSubtitle = 'IP: ${esp32.ipAddress} · Ready for commands';
+        statusIcon = Icons.wifi;
+        statusColor = Colors.green;
+      case Esp32ConnectionState.error:
+        statusTitle = 'Connection Error';
+        statusSubtitle =
+            'IP: ${esp32.ipAddress} · ${esp32.errorMessage ?? "Check Wi-Fi"}';
+        statusIcon = Icons.error_outline;
+        statusColor = Colors.redAccent;
+      case Esp32ConnectionState.disconnected:
+        statusTitle = 'ESP32 Disconnected';
+        statusSubtitle = 'IP: ${esp32.ipAddress} · Tap to configure';
+        statusIcon = Icons.wifi_off;
+        statusColor = Colors.orange;
+    }
+
+    final modeLabel = switch (robot.mode) {
+      RobotMode.manual => 'Manual Mode',
+      RobotMode.preset => 'Preset Mode',
+      RobotMode.demo => 'Demo Mode',
+    };
+
+    final armStatusSubtitle = robot.emergencyStopped
+        ? 'Emergency Stop Active · Controls Locked'
+        : robot.isDemoMode
+            ? 'Demo Mode · Simulated only'
+            : esp32.connected
+                ? 'Connected · $modeLabel'
+                : 'Awaiting ESP32 connection';
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Column(
@@ -213,17 +259,18 @@ class DashboardScreen extends StatelessWidget {
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.wifi_off, color: Colors.orange, size: 30),
+                  Icon(statusIcon, color: statusColor, size: 30),
                   const SizedBox(width: 14),
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('ESP32 Disconnected',
-                            style: TextStyle(fontWeight: FontWeight.bold)),
-                        SizedBox(height: 4),
-                        Text('Connect to Micro Robot Wi-Fi',
-                            style: TextStyle(color: muted, fontSize: 12)),
+                        Text(statusTitle,
+                            style:
+                                const TextStyle(fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 4),
+                        Text(statusSubtitle,
+                            style: const TextStyle(color: muted, fontSize: 12)),
                       ],
                     ),
                   ),
@@ -231,6 +278,108 @@ class DashboardScreen extends StatelessWidget {
                 ],
               ),
             ),
+          ),
+
+          const SizedBox(height: 12),
+
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: () => onNavigate(3),
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: panel,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.white10),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          robot.isManualMode
+                              ? Icons.gamepad
+                              : robot.isPresetMode
+                                  ? Icons.bookmark
+                                  : Icons.play_circle_outline,
+                          color: blue,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Operating Mode',
+                                  style:
+                                      TextStyle(color: muted, fontSize: 11)),
+                              Text(modeLabel,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: InkWell(
+                  onTap: () => onNavigate(1),
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: panel,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: robot.emergencyStopped
+                            ? Colors.redAccent.withValues(alpha: 0.45)
+                            : Colors.white10,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          robot.emergencyStopped
+                              ? Icons.emergency
+                              : Icons.verified_user_outlined,
+                          color: robot.emergencyStopped
+                              ? Colors.redAccent
+                              : Colors.green,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Emergency Stop',
+                                  style:
+                                      TextStyle(color: muted, fontSize: 11)),
+                              Text(
+                                robot.emergencyStopped ? 'Locked' : 'Ready',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                  color: robot.emergencyStopped
+                                      ? Colors.redAccent
+                                      : Colors.white,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
 
           const SizedBox(height: 25),
@@ -251,18 +400,18 @@ class DashboardScreen extends StatelessWidget {
               children: [
                 Icon(Icons.settings, size: 145,
                     color: blue.withValues(alpha: 0.07)),
-                const Column(
+                Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(Icons.precision_manufacturing,
+                    const Icon(Icons.precision_manufacturing,
                         size: 85, color: blue),
-                    SizedBox(height: 12),
-                    Text('ROBOTIC ARM',
+                    const SizedBox(height: 12),
+                    const Text('ROBOTIC ARM',
                         style: TextStyle(
                             letterSpacing: 2,
                             fontWeight: FontWeight.bold)),
-                    Text('Awaiting connection',
-                        style: TextStyle(color: muted, fontSize: 12)),
+                    Text(armStatusSubtitle,
+                        style: const TextStyle(color: muted, fontSize: 12)),
                   ],
                 ),
               ],
