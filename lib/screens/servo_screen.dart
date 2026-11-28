@@ -1,38 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../providers/robot_provider.dart';
 import '../widgets/servo_slider.dart';
 
-class ServoScreen extends StatefulWidget {
+class ServoScreen extends StatelessWidget {
   const ServoScreen({super.key});
 
   @override
-  State<ServoScreen> createState() => _ServoScreenState();
-}
-
-class _ServoScreenState extends State<ServoScreen> {
-  final Map<String, double> angles = {
-    'Base': 90,
-    'Shoulder': 90,
-    'Elbow': 90,
-    'Wrist': 90,
-    'Gripper': 90,
-  };
-
-  void updateAngle(String name, double value) {
-    setState(() {
-      angles[name] = value;
-    });
-  }
-
-  void resetAngles() {
-    setState(() {
-      for (final key in angles.keys) {
-        angles[key] = 90;
-      }
-    });
-  }
-
-  @override
   Widget build(BuildContext context) {
+    final robot = context.watch<RobotProvider>();
+    final angles = robot.angles;
+
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
@@ -80,7 +58,7 @@ class _ServoScreenState extends State<ServoScreen> {
                   ),
                 ),
                 TextButton.icon(
-                  onPressed: resetAngles,
+                  onPressed: robot.resetAngles,
                   icon: const Icon(Icons.refresh),
                   label: const Text('Reset'),
                 ),
@@ -92,53 +70,45 @@ class _ServoScreenState extends State<ServoScreen> {
               description: 'Rotate the entire arm',
               icon: Icons.rotate_right,
               angle: angles['Base']!,
-              onChanged: (v) => updateAngle('Base', v),
+              onChanged: (v) => robot.updateAngle('Base', v),
             ),
             ServoSlider(
               name: 'Shoulder',
               description: 'Raise and lower the arm',
               icon: Icons.accessibility_new,
               angle: angles['Shoulder']!,
-              onChanged: (v) => updateAngle('Shoulder', v),
+              onChanged: (v) => robot.updateAngle('Shoulder', v),
             ),
             ServoSlider(
               name: 'Elbow',
               description: 'Bend the robotic arm',
               icon: Icons.pan_tool_alt,
               angle: angles['Elbow']!,
-              onChanged: (v) => updateAngle('Elbow', v),
+              onChanged: (v) => robot.updateAngle('Elbow', v),
             ),
             ServoSlider(
               name: 'Wrist',
               description: 'Adjust wrist position',
               icon: Icons.front_hand,
               angle: angles['Wrist']!,
-              onChanged: (v) => updateAngle('Wrist', v),
+              onChanged: (v) => robot.updateAngle('Wrist', v),
             ),
             ServoSlider(
               name: 'Gripper',
               description: 'Open and close the gripper',
               icon: Icons.back_hand,
               angle: angles['Gripper']!,
-              onChanged: (v) => updateAngle('Gripper', v),
+              onChanged: (v) => robot.updateAngle('Gripper', v),
             ),
             const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(15),
-              decoration: BoxDecoration(
-                color: const Color(0xFF151F30),
-                borderRadius: BorderRadius.circular(14),
+            const Text(
+              'These are simulated positions. Hardware movement '
+              'will be enabled after ESP32 integration.',
+              style: TextStyle(
+                color: Colors.white54,
+                fontSize: 12,
               ),
-              child: const Text(
-                'These are simulated positions. '
-                'Hardware movement will be enabled after ESP32 integration.',
-                style: TextStyle(
-                  color: Colors.white54,
-                  fontSize: 12,
-                ),
-                textAlign: TextAlign.center,
-              ),
+              textAlign: TextAlign.center,
             ),
           ],
         ),

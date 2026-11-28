@@ -1,11 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+import 'providers/robot_provider.dart';
 import 'screens/joystick_screen.dart';
+import 'screens/presets_screen.dart';
 import 'screens/servo_screen.dart';
 import 'screens/settings_screen.dart';
 
 void main() {
-  runApp(const MicroRobotApp());
+  runApp(
+    ChangeNotifierProvider(
+      create: (_) => RobotProvider(),
+      child: const MicroRobotApp(),
+    ),
+  );
 }
 
 const Color bg = Color(0xFF0B1220);
@@ -73,6 +81,7 @@ class _MainScreenState extends State<MainScreen> {
       ),
       const ServoScreen(),
       const SettingsScreen(),
+      const PresetsScreen(),
     ];
 
     return Scaffold(
@@ -102,6 +111,11 @@ class _MainScreenState extends State<MainScreen> {
           NavigationDestination(
             icon: Icon(Icons.settings_outlined),
             label: 'Settings',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.bookmark_outline),
+            selectedIcon: Icon(Icons.bookmark),
+            label: 'Presets',
           ),
         ],
       ),
@@ -283,13 +297,7 @@ class DashboardScreen extends StatelessWidget {
                   icon: Icons.bookmark_outline,
                   title: 'Presets',
                   subtitle: 'Saved positions',
-                  onTap: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Preset movements coming soon!'),
-                      ),
-                    );
-                  },
+                  onTap: () => onNavigate(4),
                 ),
               ),
               const SizedBox(width: 12),
