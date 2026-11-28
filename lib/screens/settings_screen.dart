@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
 import '../services/esp32_service.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -9,36 +11,40 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  final Esp32Service service = Esp32Service();
-  final TextEditingController ipController =
-      TextEditingController(text: '192.168.4.1');
+  late final TextEditingController ipController;
 
-  bool connected = false;
-  bool loading = false;
+  @override
+  void initState() {
+    super.initState();
+
+    final service = context.read<Esp32Service>();
+    ipController = TextEditingController(text: service.ipAddress);
+  }
 
   Future<void> connectRobot() async {
-    setState(() {
-      loading = true;
-      connected = false;
-    });
+    final service = context.read<Esp32Service>();
 
-    service.ipAddress = ipController.text.trim();
-
-    final result = await service.connect();
+    final saved = await service.updateIpAddress(ipController.text);
 
     if (!mounted) return;
 
-    setState(() {
-      connected = result;
-      loading = false;
-    });
+    if (!saved) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(service.errorMessage ?? 'Invalid IP address')),
+      );
+      return;
+    }
+
+    await service.connect();
+
+    if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          result
+          service.connected
               ? 'ESP32 connected successfully!'
-              : 'Connection failed. Check Wi-Fi and ESP32.',
+              : service.errorMessage ?? 'Connection failed.',
         ),
       ),
     );
@@ -52,6 +58,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final service = context.watch<Esp32Service>();
+
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
@@ -60,14 +68,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           children: [
             const Text(
               'Device Connection',
-              style: TextStyle(
-                fontSize: 26,
-                fontWeight: FontWeight.bold,
-              ),
+              style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             const Text(
-              'Connect Micro Robot to your ESP32 controller.',
+              'Manage your Micro Robot ESP32 connection.',
               style: TextStyle(color: Colors.white54),
             ),
             const SizedBox(height: 28),
@@ -81,13 +86,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Column(
                 children: [
                   Icon(
-                    connected ? Icons.wifi : Icons.wifi_off,
+                    service.loading
+                        ? Icons.sync
+                        : service.connected
+                            ? Icons.wifi
+                            : Icons.wifi_off,
                     size: 65,
-                    color: connected ? Colors.green : Colors.orange,
+                    color: service.connected
+                        ? Colors.green
+                        : service.loading
+                            ? Colors.blue
+                            : Colors.orange,
                   ),
                   const SizedBox(height: 15),
                   Text(
-                    connected ? 'Connected' : 'Not Connected',
+                    service.loading
+                        ? 'Connecting...'
+                        : service.connected
+                            ? 'Connected'
+                            : 'Disconnected',
                     style: const TextStyle(
                       fontSize: 21,
                       fontWeight: FontWeight.bold,
@@ -95,21 +112,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    connected
+                    service.connected
                         ? 'ESP32 is responding'
-                        : 'Waiting for ESP32 connection',
+                        : service.loading
+                            ? 'Checking ESP32 status'
+                            : 'Waiting for ESP32 connection',
                     style: const TextStyle(color: Colors.white54),
                   ),
+                  if (service.errorMessage != null) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      service.errorMessage!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.orange),
+                    ),
+                  ],
                 ],
               ),
             ),
             const SizedBox(height: 25),
             const Text(
               'Wi-Fi Instructions',
-              style: TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.bold,
-              ),
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 12),
             Container(
@@ -125,9 +149,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   SizedBox(height: 9),
                   Text('2. Open your phone Wi-Fi settings.'),
                   SizedBox(height: 9),
-                  Text('3. Connect to MicroRobot.'),
+                  Text('3. Connect to the MicroRobot Wi-Fi network.'),
                   SizedBox(height: 9),
                   Text('4. Return to this application.'),
+                  SizedBox(height: 9),
+                  Text('5. Tap Connect to ESP32.'),
                 ],
               ),
             ),
@@ -140,6 +166,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             TextField(
               controller: ipController,
               keyboardType: TextInputType.url,
+              enabled: !service.loading,
               decoration: InputDecoration(
                 hintText: '192.168.4.1',
                 prefixIcon: const Icon(Icons.router),
@@ -156,41 +183,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
               width: double.infinity,
               height: 54,
               child: ElevatedButton.icon(
-                onPressed: loading ? null : connectRobot,
-                icon: loading
+                onPressed: service.loading ? null : connectRobot,
+                icon: service.loading
                     ? const SizedBox(
                         width: 18,
                         height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                        ),
+                        child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.wifi),
                 label: Text(
-                  loading ? 'Connecting...' : 'Connect to ESP32',
+                  service.loading ? 'Connecting...' : 'Connect to ESP32',
                 ),
               ),
             ),
-            const SizedBox(height: 12),
-            if (connected)
+            if (service.connected) ...[
+              const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
-                child: OutlinedButton(
-                  onPressed: () {
-                    setState(() => connected = false);
-                  },
-                  child: const Text('Disconnect App'),
+                child: OutlinedButton.icon(
+                  onPressed: service.disconnect,
+                  icon: const Icon(Icons.link_off),
+                  label: const Text('Disconnect'),
                 ),
               ),
-            const SizedBox(height: 15),
-            const Text(
-              'Note: The ESP32 firmware must provide a /status endpoint '
-              'before this connection test can succeed.',
-              style: TextStyle(
-                color: Colors.white54,
-                fontSize: 12,
+            ],
+            const SizedBox(height: 18),
+            const Center(
+              child: Text(
+                'The ESP32 must provide a working /status endpoint '
+                'for the connection test to succeed.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white54, fontSize: 12),
               ),
-              textAlign: TextAlign.center,
             ),
           ],
         ),

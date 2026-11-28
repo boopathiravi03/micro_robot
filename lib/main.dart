@@ -6,11 +6,19 @@ import 'screens/joystick_screen.dart';
 import 'screens/presets_screen.dart';
 import 'screens/servo_screen.dart';
 import 'screens/settings_screen.dart';
+import 'services/esp32_service.dart';
 
 void main() {
   runApp(
-    ChangeNotifierProvider(
-      create: (_) => RobotProvider(),
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider(
+          create: (_) => RobotProvider(),
+        ),
+        ChangeNotifierProvider(
+          create: (_) => Esp32Service(),
+        ),
+      ],
       child: const MicroRobotApp(),
     ),
   );
