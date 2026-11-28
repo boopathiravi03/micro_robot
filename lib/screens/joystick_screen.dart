@@ -25,6 +25,20 @@ class _JoystickScreenState extends State<JoystickScreen> {
   bool gripperOpen = true;
   bool stopped = false;
 
+  void activateEmergencyStop() {
+    setState(() {
+      stopped = true;
+      x = 0;
+      y = 0;
+    });
+  }
+
+  void resumeControls() {
+    setState(() {
+      stopped = false;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return SafeArea(
@@ -123,11 +137,11 @@ class _JoystickScreenState extends State<JoystickScreen> {
                             width: joystickSize,
                             height: joystickSize,
                             child: CustomJoystick(
+                              enabled: !stopped,
                               onChanged: (value) {
                                 setState(() {
                                   x = value.dx;
                                   y = value.dy;
-                                  stopped = false;
                                 });
                               },
                             ),
@@ -218,9 +232,11 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                 max: 100,
                                 divisions: 9,
                                 activeColor: gameBlue,
-                                onChanged: (value) {
-                                  setState(() => speed = value);
-                                },
+                                onChanged: stopped
+                                    ? null
+                                    : (value) {
+                                        setState(() => speed = value);
+                                      },
                               ),
                             ),
                           ],
@@ -258,6 +274,7 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                     'OPEN',
                                     Icons.open_in_full,
                                     gripperOpen,
+                                    !stopped,
                                     () {
                                       setState(() {
                                         gripperOpen = true;
@@ -271,6 +288,7 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                     'CLOSE',
                                     Icons.close_fullscreen,
                                     !gripperOpen,
+                                    !stopped,
                                     () {
                                       setState(() {
                                         gripperOpen = false;
@@ -290,44 +308,38 @@ class _JoystickScreenState extends State<JoystickScreen> {
 
                       SizedBox(
                         width: double.infinity,
-                        height: 43,
+                        height: 48,
                         child: ElevatedButton.icon(
-                          onPressed: () {
-                            setState(() {
-                              stopped = true;
-                              x = 0;
-                              y = 0;
-                            });
-                          },
+                          onPressed:
+                              stopped ? resumeControls : activateEmergencyStop,
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.red.shade800,
+                            backgroundColor: stopped
+                                ? Colors.green.shade800
+                                : Colors.red.shade800,
                             foregroundColor: Colors.white,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(12),
                             ),
                           ),
-                          icon: const Icon(
-                            Icons.stop_circle,
-                            size: 19,
+                          icon: Icon(
+                            stopped ? Icons.play_arrow : Icons.emergency,
                           ),
-                          label: const Text(
-                            'STOP DEMO',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
-                            ),
+                          label: Text(
+                            stopped ? 'RESUME CONTROLS' : 'EMERGENCY STOP',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
                         ),
                       ),
 
                       if (stopped)
                         const Padding(
-                          padding: EdgeInsets.only(top: 5),
+                          padding: EdgeInsets.only(top: 8),
                           child: Text(
-                            'Demo stopped',
+                            'CONTROLS LOCKED · EMERGENCY STOP ACTIVE',
                             style: TextStyle(
-                              color: Colors.orange,
+                              color: Colors.redAccent,
                               fontSize: 10,
+                              fontWeight: FontWeight.bold,
                             ),
                           ),
                         ),
@@ -346,10 +358,11 @@ class _JoystickScreenState extends State<JoystickScreen> {
     String label,
     IconData icon,
     bool active,
+    bool enabled,
     VoidCallback onTap,
   ) {
     return ElevatedButton(
-      onPressed: onTap,
+      onPressed: enabled ? onTap : null,
       style: ElevatedButton.styleFrom(
         backgroundColor: active
             ? gameBlue.withValues(alpha: 0.18)
