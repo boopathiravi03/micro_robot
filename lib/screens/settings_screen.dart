@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../providers/robot_provider.dart';
 import '../services/esp32_service.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -59,6 +60,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final service = context.watch<Esp32Service>();
+    final robot = context.watch<RobotProvider>();
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -154,6 +156,67 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Text('4. Return to this application.'),
                   SizedBox(height: 9),
                   Text('5. Tap Connect to ESP32.'),
+                ],
+              ),
+            ),
+            const SizedBox(height: 25),
+            const Text(
+              'Robot Operating Mode',
+              style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFF151F30),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SegmentedButton<RobotMode>(
+                    segments: const [
+                      ButtonSegment(
+                        value: RobotMode.manual,
+                        label: Text('Manual'),
+                        icon: Icon(Icons.gamepad),
+                      ),
+                      ButtonSegment(
+                        value: RobotMode.preset,
+                        label: Text('Preset'),
+                        icon: Icon(Icons.bookmark),
+                      ),
+                      ButtonSegment(
+                        value: RobotMode.demo,
+                        label: Text('Demo'),
+                        icon: Icon(Icons.play_circle_outline),
+                      ),
+                    ],
+                    selected: {robot.mode},
+                    onSelectionChanged: (selection) {
+                      robot.setMode(selection.first);
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    switch (robot.mode) {
+                      RobotMode.manual =>
+                        'Manual Mode: Use the joystick and servo sliders to control individual movements.',
+                      RobotMode.preset =>
+                        'Preset Mode: Choose built-in or custom saved robot positions.',
+                      RobotMode.demo =>
+                        'Demo Mode: Explore simulated movements without controlling physical hardware.',
+                    },
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 13,
+                      height: 1.5,
+                    ),
+                  ),
                 ],
               ),
             ),

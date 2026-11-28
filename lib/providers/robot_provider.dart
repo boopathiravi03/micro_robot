@@ -3,7 +3,23 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/servo_model.dart';
 
+enum RobotMode {
+  manual,
+  preset,
+  demo,
+}
+
 class RobotProvider extends ChangeNotifier {
+  RobotMode _mode = RobotMode.demo;
+
+  RobotMode get mode => _mode;
+
+  void setMode(RobotMode newMode) {
+    if (_mode == newMode) return;
+
+    _mode = newMode;
+    notifyListeners();
+  }
   final Map<String, double> _angles = {
     'Base': 90,
     'Shoulder': 90,
