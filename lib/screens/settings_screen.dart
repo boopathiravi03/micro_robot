@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../models/servo_model.dart';
 import '../providers/robot_provider.dart';
 import '../services/esp32_service.dart';
+
+const Color _settingsPanel = Color(0xFF151F30);
+const Color _settingsBlue = Color(0xFF38BDF8);
+const Color _settingsMuted = Color(0xFF94A3B8);
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -69,91 +72,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
-  Future<void> _showCalibrationDialog(
-    BuildContext context,
-    ServoProfile profile,
-  ) async {
-    final minCtrl = TextEditingController(
-      text: profile.minLimit.round().toString(),
-    );
-    final centerCtrl = TextEditingController(
-      text: profile.logicalCenter.round().toString(),
-    );
-    final maxCtrl = TextEditingController(
-      text: profile.maxLimit.round().toString(),
-    );
-
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: const Color(0xFF151F30),
-        title: Text(
-          '${profile.motorId} · ${profile.label} (${profile.servoType})',
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Enter verified mechanical limits (0°–180°) after physical ESP32 testing:',
-              style: TextStyle(fontSize: 12, color: Colors.white70),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: minCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Min Angle (°)'),
-            ),
-            TextField(
-              controller: centerCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Center Angle (°)'),
-            ),
-            TextField(
-              controller: maxCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Max Angle (°)'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final minV = double.tryParse(minCtrl.text.trim());
-              final centerV = double.tryParse(centerCtrl.text.trim());
-              final maxV = double.tryParse(maxCtrl.text.trim());
-              if (minV == null || centerV == null || maxV == null) return;
-              final ok = await context
-                  .read<RobotProvider>()
-                  .saveJointCalibration(
-                    profile.jointKey,
-                    minLimit: minV,
-                    maxLimit: maxV,
-                    center: centerV,
-                  );
-              if (dialogContext.mounted && ok) {
-                Navigator.pop(dialogContext, true);
-              }
-            },
-            child: const Text('Save Verified Limits'),
-          ),
-        ],
+  Widget _sectionHeading(String title) {
+    return Text(
+      title,
+      style: const TextStyle(
+        color: _settingsBlue,
+        fontSize: 13,
+        fontWeight: FontWeight.bold,
+        letterSpacing: 1.4,
       ),
     );
-
-    minCtrl.dispose();
-    centerCtrl.dispose();
-    maxCtrl.dispose();
-
-    if (saved == true && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${profile.label} calibration saved.')),
-      );
-    }
   }
 
   @override
@@ -168,21 +96,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Device Connection',
+              'Settings',
               style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             const Text(
-              'Manage your Micro Robot ESP32 connection.',
-              style: TextStyle(color: Colors.white54),
+              'Connection, operating modes, safety, and app info',
+              style: TextStyle(color: _settingsMuted),
             ),
-            const SizedBox(height: 28),
+            const SizedBox(height: 24),
+
+            // 1. CONNECTION SETTINGS
+            _sectionHeading('CONNECTION SETTINGS'),
+            const SizedBox(height: 12),
+
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(22),
+              padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: const Color(0xFF151F30),
+                color: _settingsPanel,
                 borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: Colors.white10),
               ),
               child: Column(
                 children: [
@@ -192,14 +126,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         : service.connected
                         ? Icons.wifi
                         : Icons.wifi_off,
-                    size: 65,
+                    size: 54,
                     color: service.connected
                         ? Colors.green
                         : service.loading
-                        ? Colors.blue
+                        ? _settingsBlue
                         : Colors.orange,
                   ),
-                  const SizedBox(height: 15),
+                  const SizedBox(height: 12),
                   Text(
                     service.loading
                         ? 'Connecting...'
@@ -207,69 +141,124 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ? 'Connected'
                         : 'Disconnected',
                     style: const TextStyle(
-                      fontSize: 21,
+                      fontSize: 20,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 4),
                   Text(
                     service.connected
-                        ? 'ESP32 is responding'
+                        ? 'ESP32 is responding at ${service.ipAddress}'
                         : service.loading
-                        ? 'Checking ESP32 status'
+                        ? 'Checking ESP32 /status endpoint'
                         : 'Waiting for ESP32 connection',
-                    style: const TextStyle(color: Colors.white54),
+                    style: const TextStyle(color: _settingsMuted, fontSize: 13),
                   ),
                   if (service.errorMessage != null) ...[
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 10),
                     Text(
                       service.errorMessage!,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.orange),
+                      style: const TextStyle(
+                        color: Colors.orange,
+                        fontSize: 12,
+                      ),
                     ),
                   ],
                 ],
               ),
             ),
-            const SizedBox(height: 25),
-            const Text(
-              'Wi-Fi Instructions',
-              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             Container(
+              width: double.infinity,
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: const Color(0xFF151F30),
+                color: _settingsPanel,
                 borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white10),
               ),
               child: const Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('1. Power on the ESP32.'),
-                  SizedBox(height: 9),
-                  Text('2. Open your phone Wi-Fi settings.'),
-                  SizedBox(height: 9),
-                  Text('3. Connect to the MicroRobot Wi-Fi network.'),
-                  SizedBox(height: 9),
-                  Text('4. Return to this application.'),
-                  SizedBox(height: 9),
-                  Text('5. Tap Connect to ESP32.'),
+                  Text(
+                    'Planned ESP32 Wi-Fi AP Configuration',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  SizedBox(height: 8),
+                  Text('SSID: MicroRobot', style: TextStyle(fontSize: 12)),
+                  SizedBox(height: 4),
+                  Text(
+                    'Password: MicroRobot@2026',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  SizedBox(height: 4),
+                  Text(
+                    'Default IP: 192.168.4.1',
+                    style: TextStyle(fontSize: 12),
+                  ),
                 ],
               ),
             ),
-            const SizedBox(height: 25),
-            const Text(
-              'Robot Operating Mode',
-              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+            const SizedBox(height: 14),
+            TextField(
+              controller: ipController,
+              keyboardType: TextInputType.url,
+              enabled: !service.loading,
+              onChanged: (_) => _hasEditedIp = true,
+              decoration: InputDecoration(
+                labelText: 'ESP32 IP Address',
+                hintText: '192.168.4.1',
+                prefixIcon: const Icon(Icons.router),
+                filled: true,
+                fillColor: _settingsPanel,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide.none,
+                ),
+              ),
             ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: ElevatedButton.icon(
+                onPressed: service.loading ? null : connectRobot,
+                icon: service.loading
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.wifi),
+                label: Text(
+                  service.loading ? 'Connecting...' : 'Connect to ESP32',
+                ),
+              ),
+            ),
+            if (service.connected) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: service.disconnect,
+                  icon: const Icon(Icons.link_off),
+                  label: const Text('Disconnect'),
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 26),
+
+            // 2. OPERATING MODES
+            _sectionHeading('OPERATING MODES'),
             const SizedBox(height: 12),
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: const Color(0xFF151F30),
+                color: _settingsPanel,
                 borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white10),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -304,11 +293,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Text(
                     switch (robot.mode) {
                       RobotMode.manual =>
-                        'Manual Mode: Use the joystick and servo sliders to control individual movements.',
+                        'Manual Mode: Control joints with dual joysticks (requires ESP32 connection and calibration).',
                       RobotMode.preset =>
-                        'Preset Mode: Choose built-in or custom saved robot positions.',
+                        'Preset Mode: Apply built-in or custom saved robot positions; joysticks are locked.',
                       RobotMode.demo =>
-                        'Demo Mode: Explore simulated movements without controlling physical hardware.',
+                        'Demo Mode: Explore simulated movements only; never sends physical hardware commands.',
                     },
                     style: const TextStyle(
                       color: Colors.white70,
@@ -319,151 +308,115 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
             ),
-            const SizedBox(height: 25),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'v4 Servo Calibration',
-                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-                ),
-                Text(
-                  '${robot.calibratedJointCount}/5 verified',
-                  style: TextStyle(
-                    color: robot.isFullyCalibrated
-                        ? Colors.green
-                        : Colors.orange,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
-            ),
+
+            const SizedBox(height: 26),
+
+            // 3. SAFETY SETTINGS (Mandatory, Read-Only Overview)
+            _sectionHeading('SAFETY SETTINGS'),
             const SizedBox(height: 12),
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: const Color(0xFF151F30),
+                color: _settingsPanel,
                 borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white10),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Hardware movement in Manual/Preset modes is blocked until physical servo limits are verified.',
-                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  _safetyRow(
+                    'Software Emergency Stop',
+                    robot.emergencyStopped
+                        ? 'ACTIVE (LOCKED)'
+                        : 'Armed / Ready',
+                    robot.emergencyStopped
+                        ? Colors.redAccent
+                        : Colors.greenAccent,
                   ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    GripperReferenceTargets.disclaimer,
-                    style: TextStyle(color: Colors.white54, fontSize: 11),
+                  const SizedBox(height: 10),
+                  _safetyRow(
+                    'Calibration Requirement',
+                    '${robot.calibratedJointCount}/4 actuators verified (Mandatory)',
+                    robot.isFullyCalibrated
+                        ? Colors.greenAccent
+                        : Colors.orange,
+                  ),
+                  const SizedBox(height: 10),
+                  _safetyRow(
+                    'Movement Restrictions',
+                    robot.isDemoMode
+                        ? 'Demo Mode: Physical commands blocked'
+                        : 'Uncalibrated & offline movement blocked',
+                    _settingsBlue,
                   ),
                   const SizedBox(height: 12),
-                  ...robot.servoProfiles.values.map((profile) {
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: Text(
-                        '${profile.motorId} · ${profile.label} (${profile.servoType})',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                      subtitle: Text(
-                        profile.isCalibrated
-                            ? 'Calibrated: ${profile.minLimit.round()}°–${profile.maxLimit.round()}° (Center ${profile.logicalCenter.round()}°)'
-                            : 'Uncalibrated · Demo range only',
-                        style: TextStyle(
-                          color: profile.isCalibrated
-                              ? Colors.green
-                              : Colors.orange,
-                          fontSize: 12,
-                        ),
-                      ),
-                      trailing: TextButton(
-                        onPressed: () =>
-                            _showCalibrationDialog(context, profile),
-                        child: Text(
-                          profile.isCalibrated ? 'Edit' : 'Calibrate',
-                        ),
-                      ),
-                    );
-                  }),
-                  if (robot.calibratedJointCount > 0)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: robot.resetCalibration,
-                        child: const Text(
-                          'Reset All Calibration',
-                          style: TextStyle(color: Colors.orange),
-                        ),
-                      ),
-                    ),
+                  const Text(
+                    'Mandatory safety restrictions cannot be disabled. A physical emergency power cutoff is required independently of the app.',
+                    style: TextStyle(color: _settingsMuted, fontSize: 11),
+                  ),
                 ],
               ),
             ),
-            const SizedBox(height: 25),
-            const Text(
-              'ESP32 IP Address',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: ipController,
-              keyboardType: TextInputType.url,
-              enabled: !service.loading,
-              onChanged: (_) => _hasEditedIp = true,
-              decoration: InputDecoration(
-                hintText: '192.168.4.1',
-                prefixIcon: const Icon(Icons.router),
-                filled: true,
-                fillColor: const Color(0xFF151F30),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
+
+            const SizedBox(height: 26),
+
+            // 4. APP INFORMATION
+            _sectionHeading('APP INFORMATION'),
+            const SizedBox(height: 12),
+            Container(
               width: double.infinity,
-              height: 54,
-              child: ElevatedButton.icon(
-                onPressed: service.loading ? null : connectRobot,
-                icon: service.loading
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.wifi),
-                label: Text(
-                  service.loading ? 'Connecting...' : 'Connect to ESP32',
-                ),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: _settingsPanel,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white10),
               ),
-            ),
-            if (service.connected) ...[
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: service.disconnect,
-                  icon: const Icon(Icons.link_off),
-                  label: const Text('Disconnect'),
-                ),
-              ),
-            ],
-            const SizedBox(height: 18),
-            const Center(
-              child: Text(
-                'The ESP32 must provide a working /status endpoint '
-                'for the connection test to succeed.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white54, fontSize: 12),
+              child: const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Micro Robot · Smart Robotic Arm – 3DOF (v1.0.0+1)',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  SizedBox(height: 6),
+                  Text(
+                    'Project: Smart Robotic Arm with Web-Based Control',
+                    style: TextStyle(color: _settingsMuted, fontSize: 12),
+                  ),
+                  SizedBox(height: 4),
+                  Text(
+                    'Actuators: 3 × MG996R (J1–J3) + 1 × MG90S (G1) · ESP32 DevKit V1',
+                    style: TextStyle(color: _settingsMuted, fontSize: 12),
+                  ),
+                ],
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _safetyRow(String title, String value, Color color) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+        ),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+            color: color,
+          ),
+        ),
+      ],
     );
   }
 }

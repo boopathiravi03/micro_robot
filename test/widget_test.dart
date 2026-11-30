@@ -16,7 +16,9 @@ import 'package:micro_robot/services/esp32_service.dart';
 import 'package:micro_robot/widgets/custom_joystick.dart';
 
 void main() {
-  testWidgets('MicroRobotApp renders dashboard', (WidgetTester tester) async {
+  testWidgets('MicroRobotApp renders 3DOF dashboard', (
+    WidgetTester tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
 
     await tester.pumpWidget(
@@ -31,6 +33,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('MICRO ROBOT'), findsOneWidget);
+    expect(find.text('SMART ROBOTIC ARM · 3DOF'), findsOneWidget);
+    expect(find.text('Not calibrated (0/4)'), findsOneWidget);
     expect(find.text('Quick Controls'), findsOneWidget);
   });
 
@@ -91,7 +95,7 @@ void main() {
   );
 
   testWidgets(
-    'Mode restrictions are enforced on Joystick, Servo, and Presets screens',
+    'Mode restrictions are enforced on Joystick, Actuator, and Presets screens',
     (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       final robot = RobotProvider();
@@ -115,7 +119,7 @@ void main() {
 
       await robot.setMode(RobotMode.preset);
       await tester.pumpWidget(wrap(JoystickScreen(onExit: () {})));
-      expect(find.text('PRESET MODE · JOYSTICK LOCKED'), findsOneWidget);
+      expect(find.text('PRESET MODE · CONTROLS LOCKED'), findsOneWidget);
 
       await tester.pumpWidget(wrap(const ServoScreen()));
       expect(
@@ -143,7 +147,7 @@ void main() {
   );
 
   testWidgets(
-    'Dashboard reflects ESP32 connection state, mode, IP, and Emergency Stop',
+    'Dashboard reflects ESP32 connection state, mode, IP, calibration 0/4, and Emergency Stop',
     (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       int statusCode = 200;
@@ -169,7 +173,8 @@ void main() {
       expect(find.text('ESP32 Disconnected'), findsOneWidget);
       expect(find.textContaining('192.168.4.1'), findsOneWidget);
       expect(find.text('Demo Mode'), findsOneWidget);
-      expect(find.text('Ready'), findsOneWidget);
+      expect(find.text('Ready'), findsOneWidget); // Emergency Stop Ready
+      expect(find.text('Not Ready'), findsOneWidget); // Robot Status Not Ready
 
       await esp32.connect();
       await tester.pump();
@@ -204,7 +209,6 @@ void main() {
       final esp32 = Esp32Service(client: mockClient);
       await esp32.connect();
 
-      // Demo Mode: applying a preset or tapping gripper must not send /control
       await tester.pumpWidget(
         MultiProvider(
           providers: [
@@ -230,15 +234,14 @@ void main() {
           ),
         ),
       );
-      await tester.tap(find.text('CLOSE'));
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
       await tester.pump();
       expect(controlCalls, 0);
 
-      // Disconnected hardware in Manual Mode prevents real commands
       esp32.disconnect();
       await robot.setMode(RobotMode.manual);
       await tester.pump();
-      await tester.tap(find.text('OPEN'));
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
       await tester.pump();
       expect(controlCalls, 0);
       expect(find.textContaining('ESP32 not connected'), findsOneWidget);
@@ -265,8 +268,8 @@ void main() {
       await robot.setMode(RobotMode.manual);
       await robot.saveJointCalibration(
         'Gripper',
-        minLimit: 60,
-        maxLimit: 175,
+        minLimit: 30,
+        maxLimit: 150,
         center: 90,
       );
 
@@ -282,26 +285,24 @@ void main() {
         ),
       );
 
-      // Failed HTTP command shows error and marks disconnected
-      await tester.tap(find.text('CLOSE'));
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
       await tester.pumpAndSettle();
       expect(controlCalls, 1);
       expect(esp32.connected, false);
       expect(esp32.connectionState, Esp32ConnectionState.error);
       expect(find.textContaining('status 503'), findsOneWidget);
 
-      // Reconnect, then activate Emergency Stop -> movement commands are blocked
       await esp32.connect();
       robot.activateEmergencyStop();
       await tester.pump();
-      await tester.tap(find.text('OPEN'));
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
       await tester.pump();
       expect(controlCalls, 1);
     },
   );
 
   test(
-    'Presets reject empty names, persist across restarts, and delete cleanly',
+    'Presets reject empty names, drop obsolete Wrist keys, persist across restarts, and delete cleanly',
     () async {
       SharedPreferences.setMockInitialValues({});
       final robot1 = RobotProvider();
@@ -318,6 +319,22 @@ void main() {
       expect(await robot1.saveCustomPreset('  Test Pose  '), true);
       expect(robot1.customPresets.length, 1);
       expect(robot1.customPresets.first.name, 'Test Pose');
+      expect(robot1.customPresets.first.angles.containsKey('Wrist'), false);
+
+      // Obsolete stored preset with Wrist must drop Wrist cleanly without transferring
+      final migrated = RobotPreset.fromJson({
+        'id': 'old',
+        'name': 'Legacy',
+        'angles': {
+          'Base': 90,
+          'Shoulder': 80,
+          'Elbow': 70,
+          'Wrist': 120,
+          'Gripper': 60,
+        },
+      });
+      expect(migrated.angles.containsKey('Wrist'), false);
+      expect(migrated.angles.length, 4);
 
       final robot2 = RobotProvider();
       await Future<void>.delayed(Duration.zero);
@@ -347,24 +364,27 @@ void main() {
   });
 
   test(
-    'v4 five-joint configuration, calibration persistence, and preset limit validation',
+    '3DOF four-actuator configuration (J1-J3, G1), calibration persistence 0/4, and preset validation',
     () async {
       SharedPreferences.setMockInitialValues({});
       final robot1 = RobotProvider();
       await Future<void>.delayed(Duration.zero);
 
-      expect(robot1.servoProfiles.length, 5);
-      expect(robot1.profileFor('Base')?.motorId, 'M1');
+      expect(robot1.servoProfiles.length, 4);
+      expect(robot1.totalActuators, 4);
+      expect(robot1.profileFor('Base')?.motorId, 'J1');
       expect(robot1.profileFor('Base')?.servoType, 'MG996R');
-      expect(robot1.profileFor('Shoulder')?.motorId, 'M2');
-      expect(robot1.profileFor('Elbow')?.motorId, 'M3');
-      expect(robot1.profileFor('Wrist')?.motorId, 'M4');
-      expect(robot1.profileFor('Wrist')?.servoType, 'MG90S');
-      expect(robot1.profileFor('Gripper')?.motorId, 'M5');
+      expect(robot1.profileFor('Shoulder')?.motorId, 'J2');
+      expect(robot1.profileFor('Shoulder')?.servoType, 'MG996R');
+      expect(robot1.profileFor('Elbow')?.motorId, 'J3');
+      expect(robot1.profileFor('Elbow')?.servoType, 'MG996R');
+      expect(robot1.profileFor('Gripper')?.motorId, 'G1');
+      expect(robot1.profileFor('Gripper')?.servoType, 'MG90S');
+      expect(robot1.profileFor('Wrist'), isNull);
+      expect(robot1.calibratedJointCount, 0);
       expect(robot1.isFullyCalibrated, false);
       expect(robot1.canSendHardwareCommands, false);
 
-      // Invalid calibration range rejected
       expect(
         await robot1.saveJointCalibration(
           'Base',
@@ -375,8 +395,7 @@ void main() {
         false,
       );
 
-      // Calibrate all 5 joints
-      for (final key in ['Base', 'Shoulder', 'Elbow', 'Wrist', 'Gripper']) {
+      for (final key in ['Base', 'Shoulder', 'Elbow', 'Gripper']) {
         expect(
           await robot1.saveJointCalibration(
             key,
@@ -387,27 +406,19 @@ void main() {
           true,
         );
       }
+      expect(robot1.calibratedJointCount, 4);
       expect(robot1.isFullyCalibrated, true);
 
-      // Pick preset has Elbow=60, Wrist=100, Gripper=30 (within 30..150)
       final pick = robot1.builtInPresets.firstWhere((p) => p.id == 'pick');
       expect(robot1.isPresetWithinLimits(pick), true);
 
-      // Out-of-limits preset is rejected by isPresetWithinLimits
       const outOfRange = RobotPreset(
         id: 'bad',
         name: 'Out of Range',
-        angles: {
-          'Base': 10,
-          'Shoulder': 90,
-          'Elbow': 90,
-          'Wrist': 90,
-          'Gripper': 90,
-        },
+        angles: {'Base': 10, 'Shoulder': 90, 'Elbow': 90, 'Gripper': 90},
       );
       expect(robot1.isPresetWithinLimits(outOfRange), false);
 
-      // Calibration persists across provider restart
       final robot2 = RobotProvider();
       await Future<void>.delayed(Duration.zero);
       expect(robot2.isFullyCalibrated, true);
@@ -417,7 +428,7 @@ void main() {
   );
 
   testWidgets(
-    'Calibration blocks uncalibrated hardware commands; Gripper OPEN/CLOSE/STOP and Joystick X/Y mapping work',
+    '3DOF Control screen maps J1/J2 joystick, vertical J3 Elbow, G1 Gripper, removes Wrist, and enforces safety',
     (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       final sentPayloads = <Map<String, dynamic>>[];
@@ -434,7 +445,6 @@ void main() {
       final robot = RobotProvider();
       final esp32 = Esp32Service(client: mockClient);
       await esp32.connect();
-      await robot.setMode(RobotMode.manual);
 
       await tester.pumpWidget(
         MultiProvider(
@@ -448,49 +458,209 @@ void main() {
         ),
       );
 
-      // Uncalibrated gripper command must be blocked
-      await tester.tap(find.text('CLOSE'));
+      expect(find.text('J1 BASE (X) · J2 SHOULDER (Y)'), findsOneWidget);
+      expect(find.text('ELBOW · J3'), findsOneWidget);
+      expect(find.text('GRIPPER · G1 (MG90S)'), findsOneWidget);
+      expect(find.textContaining('WRIST'), findsNothing);
+      expect(find.byType(CustomJoystick), findsOneWidget);
+
+      // Demo Mode: no HTTP commands sent, gripper visual state transitions OPEN -> CLOSED
+      final gripperToggle = find.byKey(const ValueKey('gripper_toggle_button'));
+      expect(find.text('OPEN'), findsOneWidget);
+      expect(find.text('TAP TO CLOSE'), findsOneWidget);
+      await tester.tap(gripperToggle);
+      await tester.pumpAndSettle();
+      expect(find.text('CLOSED'), findsOneWidget);
+      expect(find.text('TAP TO OPEN'), findsOneWidget);
+      expect(sentPayloads, isEmpty);
+
+      // Manual Mode without calibration: blocks hardware commands
+      await robot.setMode(RobotMode.manual);
+      await tester.pump();
+      await tester.tap(gripperToggle);
       await tester.pump();
       expect(sentPayloads, isEmpty);
       expect(find.textContaining('Calibration required'), findsOneWidget);
 
-      // Calibrate all joints, then test Gripper OPEN / CLOSE / STOP
-      for (final key in ['Base', 'Shoulder', 'Elbow', 'Wrist', 'Gripper']) {
+      // Calibrate all 4 actuators
+      for (final key in ['Base', 'Shoulder', 'Elbow', 'Gripper']) {
         await robot.saveJointCalibration(
           key,
           minLimit: 20,
-          maxLimit: 175,
+          maxLimit: 170,
           center: 90,
         );
       }
       await tester.pump();
 
-      await tester.tap(find.text('OPEN'));
-      await tester.pump();
+      // Gripper CLOSE -> OPEN toggle sends G1 OPEN then G1 CLOSE
+      await tester.tap(gripperToggle);
+      await tester.pumpAndSettle();
       expect(sentPayloads.last['type'], 'gripper');
+      expect(sentPayloads.last['actuator'], 'G1');
       expect(sentPayloads.last['action'], 'OPEN');
+      expect(find.text('OPEN'), findsOneWidget);
 
-      await tester.tap(find.text('STOP'));
-      await tester.pump();
-      expect(sentPayloads.last['type'], 'gripper');
-      expect(sentPayloads.last['action'], 'STOP');
+      await tester.tap(gripperToggle);
+      await tester.pumpAndSettle();
+      expect(sentPayloads.last['action'], 'CLOSE');
+      expect(find.text('CLOSED'), findsOneWidget);
 
-      // Drag joystick and release -> sends base/shoulder mapping and neutral 0,0 on release
-      final joystickFinder = find.byType(CustomJoystick);
-      await tester.drag(joystickFinder, const Offset(40, -30));
+      // Diagonal joystick movement (J1 Base & J2 Shoulder) + neutral on release
+      final joystickFinder = find.byKey(const ValueKey('joystick_primary'));
+      final g = await tester.startGesture(
+        tester.getCenter(joystickFinder) + const Offset(40, -30),
+      );
       await tester.pump();
       expect(
         sentPayloads.any(
           (p) =>
               p['type'] == 'joystick' &&
-              p.containsKey('base') &&
-              p.containsKey('shoulder'),
+              (p['base'] as num) != 0 &&
+              (p['shoulder'] as num) != 0,
         ),
         true,
       );
+      await g.moveBy(const Offset(5, -5));
+      await g.up();
+      await tester.pump();
       expect(sentPayloads.last['type'], 'joystick');
       expect(sentPayloads.last['x'], 0.0);
       expect(sentPayloads.last['y'], 0.0);
+
+      // Elbow EXTEND & BEND arrow buttons (J3): press, hold, release, and respect calibrated limits
+      final extendBtn = find.byKey(const ValueKey('elbow_extend_button'));
+      final bendBtn = find.byKey(const ValueKey('elbow_bend_button'));
+      expect(extendBtn, findsOneWidget);
+      expect(bendBtn, findsOneWidget);
+
+      final extendGesture = await tester.startGesture(
+        tester.getCenter(extendBtn),
+      );
+      await tester.pump(const Duration(milliseconds: 260));
+      await extendGesture.up();
+      await tester.pump();
+      final afterExtendCount = sentPayloads.length;
+      expect(sentPayloads.last['type'], 'servo');
+      expect(sentPayloads.last['motor'], 'J3');
+      expect(sentPayloads.last['servo'], 'Elbow');
+      expect((sentPayloads.last['angle'] as num) > 90, true);
+
+      // After release, no further elbow commands are sent
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(sentPayloads.length, afterExtendCount);
+
+      final bendGesture = await tester.startGesture(tester.getCenter(bendBtn));
+      await tester.pump(const Duration(milliseconds: 260));
+      await bendGesture.up();
+      await tester.pump();
+      expect(sentPayloads.last['motor'], 'J3');
+      expect(
+        (robot.angles['Elbow']!) >= 20 && (robot.angles['Elbow']!) <= 170,
+        true,
+      );
+
+      // Emergency Stop locks joystick and stops elbow/gripper controls
+      robot.activateEmergencyStop();
+      await tester.pump();
+      expect(tester.widget<CustomJoystick>(joystickFinder).enabled, false);
+      final beforeStoppedTaps = sentPayloads.length;
+      await tester.tap(extendBtn);
+      await tester.tap(gripperToggle);
+      await tester.pump();
+      expect(sentPayloads.length, beforeStoppedTaps);
+    },
+  );
+
+  testWidgets(
+    'Gripper toggle prevents rapid repeated toggles while HTTP command is in flight',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      int controlCalls = 0;
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') return http.Response('ok', 200);
+        if (request.url.path == '/control') {
+          controlCalls++;
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          return http.Response('ok', 200);
+        }
+        return http.Response('ok', 200);
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: mockClient);
+      await esp32.connect();
+      await robot.setMode(RobotMode.manual);
+      await robot.saveJointCalibration(
+        'Gripper',
+        minLimit: 20,
+        maxLimit: 170,
+        center: 90,
+      );
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: JoystickScreen(onExit: () {})),
+          ),
+        ),
+      );
+
+      final gripperToggle = find.byKey(const ValueKey('gripper_toggle_button'));
+      await tester.tap(gripperToggle);
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.tap(gripperToggle);
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.tap(gripperToggle);
+      await tester.pumpAndSettle();
+
+      expect(controlCalls, 1);
+    },
+  );
+
+  testWidgets(
+    '5-tab navigation (Home, Control, Diagnostics, Settings, Presets) and 4-actuator Diagnostics work without Wrist',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => RobotProvider()),
+            ChangeNotifierProvider(create: (_) => Esp32Service()),
+          ],
+          child: const MicroRobotApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Home'), findsOneWidget);
+      expect(find.text('Control'), findsOneWidget);
+      expect(find.text('Diagnostics'), findsNWidgets(2));
+      expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Presets'), findsNWidgets(2));
+      expect(find.text('Servos'), findsNothing);
+      expect(find.text('Not Ready'), findsOneWidget);
+
+      await tester.tap(find.byType(NavigationDestination).at(2));
+      await tester.pumpAndSettle();
+
+      expect(find.text('START AUTOMATIC CHECK'), findsOneWidget);
+      await tester.tap(find.text('START AUTOMATIC CHECK'));
+      await tester.pump();
+
+      expect(find.textContaining('Diagnostic Summary'), findsOneWidget);
+      expect(find.text('NOT TESTED'), findsOneWidget);
+      expect(find.text('0/4 actuators verified'), findsOneWidget);
+      expect(find.text('J1 · BASE (MG996R)'), findsOneWidget);
+      expect(find.text('J2 · SHOULDER (MG996R)'), findsOneWidget);
+      expect(find.text('J3 · ELBOW (MG996R)'), findsOneWidget);
+      expect(find.text('G1 · GRIPPER (MG90S)'), findsOneWidget);
+      expect(find.textContaining('Wrist'), findsNothing);
     },
   );
 }

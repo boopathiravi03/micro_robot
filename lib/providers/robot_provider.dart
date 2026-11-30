@@ -7,13 +7,13 @@ enum RobotMode { manual, preset, demo }
 
 class RobotProvider extends ChangeNotifier {
   static const String _modeKey = 'micro_robot_mode';
-  static const String _calibrationKey = 'micro_robot_v4_calibration';
+  static const String _calibrationKey = 'micro_robot_3dof_calibration';
 
   RobotMode _mode = RobotMode.demo;
   bool _emergencyStopped = false;
   GripperIntent _gripperIntent = GripperIntent.open;
   final Map<String, ServoProfile> _servoProfiles =
-      RobotV4Config.defaultProfiles();
+      Robot3DofConfig.defaultProfiles();
 
   RobotMode get mode => _mode;
   bool get isManualMode => _mode == RobotMode.manual;
@@ -23,6 +23,8 @@ class RobotProvider extends ChangeNotifier {
   GripperIntent get gripperIntent => _gripperIntent;
   Map<String, ServoProfile> get servoProfiles =>
       Map.unmodifiable(_servoProfiles);
+
+  int get totalActuators => _servoProfiles.length;
 
   ServoProfile? profileFor(String jointKey) => _servoProfiles[jointKey];
 
@@ -46,7 +48,7 @@ class RobotProvider extends ChangeNotifier {
       (_mode == RobotMode.preset || _mode == RobotMode.demo);
 
   /// Hardware movement is blocked in Demo Mode, during Emergency Stop,
-  /// or when v4 servo calibration is incomplete.
+  /// or when 3DOF actuator calibration is incomplete.
   bool get canSendHardwareCommands =>
       !_emergencyStopped && !isDemoMode && isFullyCalibrated;
 
@@ -81,7 +83,6 @@ class RobotProvider extends ChangeNotifier {
     'Base': 90,
     'Shoulder': 90,
     'Elbow': 90,
-    'Wrist': 90,
     'Gripper': 90,
   };
 
@@ -91,46 +92,26 @@ class RobotProvider extends ChangeNotifier {
     RobotPreset(
       id: 'home',
       name: 'Home Position',
-      angles: {
-        'Base': 90,
-        'Shoulder': 90,
-        'Elbow': 90,
-        'Wrist': 90,
-        'Gripper': 90,
-      },
+      angles: {'Base': 90, 'Shoulder': 90, 'Elbow': 90, 'Gripper': 90},
+      gripperState: GripperIntent.open,
     ),
     RobotPreset(
       id: 'standby',
       name: 'Standby Position',
-      angles: {
-        'Base': 90,
-        'Shoulder': 70,
-        'Elbow': 110,
-        'Wrist': 90,
-        'Gripper': 90,
-      },
+      angles: {'Base': 90, 'Shoulder': 70, 'Elbow': 110, 'Gripper': 90},
+      gripperState: GripperIntent.open,
     ),
     RobotPreset(
       id: 'pick',
       name: 'Pick Position',
-      angles: {
-        'Base': 90,
-        'Shoulder': 110,
-        'Elbow': 60,
-        'Wrist': 100,
-        'Gripper': 30,
-      },
+      angles: {'Base': 90, 'Shoulder': 110, 'Elbow': 60, 'Gripper': 45},
+      gripperState: GripperIntent.close,
     ),
     RobotPreset(
       id: 'reach',
       name: 'Reach Position',
-      angles: {
-        'Base': 90,
-        'Shoulder': 60,
-        'Elbow': 45,
-        'Wrist': 120,
-        'Gripper': 90,
-      },
+      angles: {'Base': 90, 'Shoulder': 60, 'Elbow': 45, 'Gripper': 90},
+      gripperState: GripperIntent.open,
     ),
   ];
 
@@ -207,7 +188,7 @@ class RobotProvider extends ChangeNotifier {
   }
 
   Future<void> resetCalibration() async {
-    final defaults = RobotV4Config.defaultProfiles();
+    final defaults = Robot3DofConfig.defaultProfiles();
     _servoProfiles
       ..clear()
       ..addAll(defaults);
@@ -226,18 +207,11 @@ class RobotProvider extends ChangeNotifier {
 
   void setGripperIntent(GripperIntent intent) {
     _gripperIntent = intent;
-    if (intent == GripperIntent.open) {
-      final profile = _servoProfiles['Gripper'];
-      final target = GripperReferenceTargets.open80mmHornAngle;
-      _angles['Gripper'] = profile != null
-          ? target.clamp(profile.minLimit, profile.maxLimit).toDouble()
-          : target;
-    } else if (intent == GripperIntent.close) {
-      final profile = _servoProfiles['Gripper'];
-      final target = GripperReferenceTargets.grip60mmHornAngle;
-      _angles['Gripper'] = profile != null
-          ? target.clamp(profile.minLimit, profile.maxLimit).toDouble()
-          : target;
+    final profile = _servoProfiles['Gripper'];
+    if (intent == GripperIntent.open && profile != null) {
+      _angles['Gripper'] = profile.maxLimit;
+    } else if (intent == GripperIntent.close && profile != null) {
+      _angles['Gripper'] = profile.minLimit;
     }
     notifyListeners();
   }
@@ -308,6 +282,7 @@ class RobotProvider extends ChangeNotifier {
         _angles[key] = value.clamp(min, max).toDouble();
       }
     }
+    _gripperIntent = preset.gripperState;
     notifyListeners();
   }
 
@@ -319,6 +294,7 @@ class RobotProvider extends ChangeNotifier {
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       name: trimmed,
       angles: Map<String, double>.from(_angles),
+      gripperState: _gripperIntent,
       isCustom: true,
     );
 

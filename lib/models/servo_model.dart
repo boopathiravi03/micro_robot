@@ -1,9 +1,8 @@
 enum RobotJoint {
-  base('M1', 'Base', 'BASE', 'MG996R'),
-  shoulder('M2', 'Shoulder', 'SHOULDER', 'MG996R'),
-  elbow('M3', 'Elbow', 'ELBOW', 'MG996R'),
-  wrist('M4', 'Wrist', 'WRIST', 'MG90S'),
-  gripper('M5', 'Gripper', 'GRIPPER', 'MG90S');
+  base('J1', 'Base', 'BASE', 'MG996R'),
+  shoulder('J2', 'Shoulder', 'SHOULDER', 'MG996R'),
+  elbow('J3', 'Elbow', 'ELBOW', 'MG996R'),
+  gripper('G1', 'Gripper', 'GRIPPER', 'MG90S');
 
   final String motorId;
   final String key;
@@ -22,17 +21,6 @@ enum GripperIntent {
   const GripperIntent(this.label);
 }
 
-/// Preliminary v4 mechanical linkage design estimates for M5 (Gripper).
-/// These are design targets only, NOT verified physical calibration limits.
-class GripperReferenceTargets {
-  static const double open80mmHornAngle = 75.0;
-  static const double grip60mmHornAngle = 132.0;
-  static const double closedLimitHornAngle = 172.0;
-  static const String disclaimer =
-      'Preliminary v4 design estimates (~75° open 80mm, ~132° grip 60mm, '
-      '~172° closed). Not verified physical calibration limits.';
-}
-
 class ServoProfile {
   final String motorId;
   final String jointKey;
@@ -49,7 +37,7 @@ class ServoProfile {
     required this.motorId,
     required this.jointKey,
     required this.label,
-    required this.servoType,
+    this.servoType = 'Pending hardware confirmation',
     this.logicalCenter = 90.0,
     this.minLimit = 0.0,
     this.maxLimit = 180.0,
@@ -106,8 +94,8 @@ class ServoProfile {
   }
 }
 
-/// Central configuration for Smart Robotic Arm v4.
-class RobotV4Config {
+/// Central configuration for Smart Robotic Arm – 3DOF (3 × MG996R + 1 × MG90S).
+class Robot3DofConfig {
   static Map<String, ServoProfile> defaultProfiles() {
     return {
       for (final joint in RobotJoint.values)
@@ -125,6 +113,7 @@ class RobotPreset {
   final String id;
   final String name;
   final Map<String, double> angles;
+  final GripperIntent gripperState;
   final bool isCustom;
   final bool isCalibrated;
 
@@ -132,6 +121,7 @@ class RobotPreset {
     required this.id,
     required this.name,
     required this.angles,
+    this.gripperState = GripperIntent.open,
     this.isCustom = false,
     this.isCalibrated = false,
   });
@@ -151,17 +141,33 @@ class RobotPreset {
     'id': id,
     'name': name,
     'angles': angles,
+    'gripperState': gripperState.label,
     'isCustom': isCustom,
     'isCalibrated': isCalibrated,
   };
 
   factory RobotPreset.fromJson(Map<String, dynamic> json) {
+    final validKeys = {for (final j in RobotJoint.values) j.key};
+    final rawAngles = json['angles'] as Map<String, dynamic>;
+    final migratedAngles = <String, double>{};
+    for (final entry in rawAngles.entries) {
+      // Do not silently map removed joints (e.g. Wrist) to another joint.
+      if (validKeys.contains(entry.key)) {
+        migratedAngles[entry.key] = (entry.value as num).toDouble();
+      }
+    }
+
+    final rawGripper = json['gripperState'] as String?;
+    final gripperState = GripperIntent.values.firstWhere(
+      (g) => g.label == rawGripper,
+      orElse: () => GripperIntent.open,
+    );
+
     return RobotPreset(
       id: json['id'] as String,
       name: json['name'] as String,
-      angles: (json['angles'] as Map<String, dynamic>).map(
-        (key, value) => MapEntry(key, (value as num).toDouble()),
-      ),
+      angles: migratedAngles,
+      gripperState: gripperState,
       isCustom: json['isCustom'] as bool? ?? true,
       isCalibrated: json['isCalibrated'] as bool? ?? false,
     );

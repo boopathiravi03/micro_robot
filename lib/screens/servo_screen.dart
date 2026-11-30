@@ -45,7 +45,7 @@ class ServoScreen extends StatelessWidget {
         ..showSnackBar(
           SnackBar(
             content: Text(
-              'Calibration required for $jointKey before hardware movement. Configure in Settings.',
+              'Calibration required for $jointKey before hardware movement. Configure in Diagnostics.',
             ),
           ),
         );
@@ -98,7 +98,7 @@ class ServoScreen extends StatelessWidget {
         ..showSnackBar(
           const SnackBar(
             content: Text(
-              'Calibration required for all 5 joints before hardware reset. Configure in Settings.',
+              'Calibration required for all 4 actuators before hardware reset. Configure in Diagnostics.',
             ),
           ),
         );
@@ -140,17 +140,17 @@ class ServoScreen extends StatelessWidget {
       bannerColor = Colors.orange;
     } else if (robot.isDemoMode) {
       bannerText =
-          'DEMO MODE · Simulated v4 angles only (${robot.calibratedJointCount}/5 calibrated)';
+          'DEMO MODE · Simulated 3DOF angles only (${robot.calibratedJointCount}/4 calibrated)';
       bannerIcon = Icons.play_circle_outline;
       bannerColor = const Color(0xFF38BDF8);
     } else if (!robot.isFullyCalibrated) {
       bannerText =
-          'Manual Mode · Calibration required (${robot.calibratedJointCount}/5 verified) before hardware movement.';
+          'Manual Mode · Calibration required (${robot.calibratedJointCount}/4 verified) before hardware movement.';
       bannerIcon = Icons.tune;
       bannerColor = Colors.orange;
     } else {
       bannerText = esp32.connected
-          ? 'Manual Mode · ESP32 connected · 5/5 Calibrated'
+          ? 'Manual Mode · ESP32 connected · 4/4 Calibrated'
           : 'Manual Mode · ESP32 disconnected (Connect in Settings)';
       bannerIcon = esp32.connected ? Icons.wifi : Icons.wifi_off;
       bannerColor = esp32.connected ? Colors.green : Colors.orange;
@@ -160,8 +160,7 @@ class ServoScreen extends StatelessWidget {
       ('Base', 'Rotate the arm', Icons.rotate_right),
       ('Shoulder', 'Raise and lower the arm', Icons.accessibility_new),
       ('Elbow', 'Bend the robotic arm', Icons.pan_tool_alt),
-      ('Wrist', 'Adjust wrist position', Icons.front_hand),
-      ('Gripper', 'Synchronized dual-finger linkage', Icons.back_hand),
+      ('Gripper', 'Synchronized two-finger gripper', Icons.back_hand),
     ];
 
     return SafeArea(
@@ -171,12 +170,12 @@ class ServoScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Servo Control',
+              'Actuator Control',
               style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 6),
             const Text(
-              'Smart Robotic Arm v4 · 5-joint control',
+              'Smart Robotic Arm – 3DOF · 4-actuator control',
               style: TextStyle(color: Colors.white54),
             ),
             const SizedBox(height: 20),
@@ -213,7 +212,7 @@ class ServoScreen extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 const Text(
-                  'Motor Positions',
+                  'Actuator Positions',
                   style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
                 ),
                 TextButton.icon(

@@ -88,16 +88,40 @@ class JoystickPainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = size.shortestSide * 0.42;
 
-    final basePaint = Paint()..color = const Color(0xFF1E3048);
+    final primaryColor = enabled ? const Color(0xFF38BDF8) : Colors.redAccent;
+
+    // Subtle outer glow
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..color = primaryColor.withValues(alpha: 0.16)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.outer, 8),
+    );
+
+    // Deep dark radial base
+    final basePaint = Paint()
+      ..shader = const RadialGradient(
+        colors: [Color(0xFF17263D), Color(0xFF0D1727)],
+      ).createShader(Rect.fromCircle(center: center, radius: radius));
 
     final borderPaint = Paint()
-      ..color = enabled ? const Color(0xFF38BDF8) : Colors.redAccent
+      ..color = primaryColor.withValues(alpha: 0.85)
       ..strokeWidth = 2
       ..style = PaintingStyle.stroke;
 
     canvas.drawCircle(center, radius, basePaint);
     canvas.drawCircle(center, radius, borderPaint);
 
+    // Subtle inner guide rings
+    final innerRingPaint = Paint()
+      ..color = primaryColor.withValues(alpha: 0.16)
+      ..strokeWidth = 1
+      ..style = PaintingStyle.stroke;
+    canvas.drawCircle(center, radius * 0.68, innerRingPaint);
+    canvas.drawCircle(center, radius * 0.34, innerRingPaint);
+
+    // Directional crosshair markings
     final linePaint = Paint()
       ..color = Colors.white12
       ..strokeWidth = 1;
@@ -114,16 +138,49 @@ class JoystickPainter extends CustomPainter {
       linePaint,
     );
 
-    final knobRadius = radius * 0.30;
+    // Center dot
+    canvas.drawCircle(
+      center,
+      3,
+      Paint()..color = primaryColor.withValues(alpha: 0.45),
+    );
+
+    final knobRadius = radius * 0.28;
 
     final knobPosition =
         center +
-        Offset(position.dx * radius * 0.75, -position.dy * radius * 0.75);
+        Offset(position.dx * radius * 0.72, -position.dy * radius * 0.72);
+
+    // Knob glow
+    canvas.drawCircle(
+      knobPosition,
+      knobRadius + 2,
+      Paint()
+        ..color = primaryColor.withValues(alpha: 0.35)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+    );
+
+    // Polished gradient thumb knob
+    final knobRect = Rect.fromCircle(center: knobPosition, radius: knobRadius);
+    canvas.drawCircle(
+      knobPosition,
+      knobRadius,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(-0.3, -0.3),
+          colors: enabled
+              ? const [Color(0xFF7DD3FC), Color(0xFF38BDF8), Color(0xFF0284C7)]
+              : const [Color(0xFFFCA5A5), Color(0xFFEF4444), Color(0xFF991B1B)],
+        ).createShader(knobRect),
+    );
 
     canvas.drawCircle(
       knobPosition,
       knobRadius,
-      Paint()..color = enabled ? const Color(0xFF38BDF8) : Colors.redAccent,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.8)
+        ..strokeWidth = 1.5
+        ..style = PaintingStyle.stroke,
     );
   }
 

@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'providers/robot_provider.dart';
+import 'screens/diagnostics_screen.dart';
 import 'screens/joystick_screen.dart';
 import 'screens/presets_screen.dart';
-import 'screens/servo_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/esp32_service.dart';
 
@@ -58,15 +58,13 @@ class _MainScreenState extends State<MainScreen> {
   int selectedIndex = 0;
 
   Future<void> _selectTab(int index) async {
+    setState(() => selectedIndex = index);
+
     await SystemChrome.setPreferredOrientations(
       index == 1
           ? [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
           : [DeviceOrientation.portraitUp],
     );
-
-    if (!mounted) return;
-
-    setState(() => selectedIndex = index);
   }
 
   @override
@@ -74,7 +72,7 @@ class _MainScreenState extends State<MainScreen> {
     final List<Widget> screens = [
       DashboardScreen(onNavigate: _selectTab),
       JoystickScreen(onExit: () => _selectTab(0)),
-      const ServoScreen(),
+      const DiagnosticsScreen(),
       const SettingsScreen(),
       const PresetsScreen(),
     ];
@@ -99,7 +97,11 @@ class _MainScreenState extends State<MainScreen> {
                   selectedIcon: Icon(Icons.gamepad),
                   label: 'Control',
                 ),
-                NavigationDestination(icon: Icon(Icons.tune), label: 'Servos'),
+                NavigationDestination(
+                  icon: Icon(Icons.health_and_safety_outlined),
+                  selectedIcon: Icon(Icons.health_and_safety),
+                  label: 'Diagnostics',
+                ),
                 NavigationDestination(
                   icon: Icon(Icons.settings_outlined),
                   label: 'Settings',
@@ -174,13 +176,30 @@ class DashboardScreen extends StatelessWidget {
       RobotMode.demo => 'Demo Mode',
     };
 
+    final bool isHardwareReady =
+        !robot.emergencyStopped &&
+        !robot.isDemoMode &&
+        esp32.connected &&
+        robot.isFullyCalibrated;
+
+    final String readinessTitle = isHardwareReady ? 'Ready' : 'Not Ready';
+    final String readinessDetail = robot.emergencyStopped
+        ? 'Emergency Stop active'
+        : robot.isDemoMode
+        ? 'Demo Mode (Simulated only)'
+        : !esp32.connected
+        ? 'ESP32 Disconnected'
+        : !robot.isFullyCalibrated
+        ? 'Not calibrated (${robot.calibratedJointCount}/5)'
+        : 'All safety checks passed';
+
     final armStatusSubtitle = robot.emergencyStopped
-        ? 'Emergency Stop Active · Controls Locked'
+        ? 'Emergency Stop active · Controls Locked'
         : robot.isDemoMode
         ? 'Demo Mode · Simulated only'
-        : esp32.connected
-        ? 'Connected · $modeLabel'
-        : 'Awaiting ESP32 connection';
+        : isHardwareReady
+        ? 'Ready · $modeLabel'
+        : 'Not Ready · $readinessDetail';
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
@@ -211,7 +230,7 @@ class DashboardScreen extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      'Robotic Arm Controller',
+                      'Smart Robotic Arm – 3DOF (4 Actuators)',
                       style: TextStyle(color: muted, fontSize: 12),
                     ),
                   ],
@@ -383,53 +402,106 @@ class DashboardScreen extends StatelessWidget {
 
           const SizedBox(height: 12),
 
-          InkWell(
-            onTap: () => onNavigate(3),
-            borderRadius: BorderRadius.circular(16),
-            child: Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: panel,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.white10),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    robot.isFullyCalibrated ? Icons.verified : Icons.tune,
-                    color: robot.isFullyCalibrated
-                        ? Colors.green
-                        : Colors.orange,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: () => onNavigate(2),
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: panel,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.white10),
+                    ),
+                    child: Row(
                       children: [
-                        const Text(
-                          'v4 Servo Calibration',
-                          style: TextStyle(color: muted, fontSize: 11),
+                        Icon(
+                          robot.isFullyCalibrated ? Icons.verified : Icons.tune,
+                          color: robot.isFullyCalibrated
+                              ? Colors.green
+                              : Colors.orange,
+                          size: 20,
                         ),
-                        Text(
-                          robot.isFullyCalibrated
-                              ? '5/5 Joints Verified'
-                              : 'Uncalibrated (${robot.calibratedJointCount}/5 verified)',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
-                            color: robot.isFullyCalibrated
-                                ? Colors.green
-                                : Colors.orange,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Calibration',
+                                style: TextStyle(color: muted, fontSize: 11),
+                              ),
+                              Text(
+                                robot.isFullyCalibrated
+                                    ? 'Calibrated (4/4)'
+                                    : 'Not calibrated (${robot.calibratedJointCount}/4)',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                  color: robot.isFullyCalibrated
+                                      ? Colors.green
+                                      : Colors.orange,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const Icon(Icons.chevron_right, color: muted),
-                ],
+                ),
               ),
-            ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: panel,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: isHardwareReady
+                          ? Colors.green.withValues(alpha: 0.4)
+                          : Colors.white10,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isHardwareReady
+                            ? Icons.check_circle_outline
+                            : Icons.info_outline,
+                        color: isHardwareReady ? Colors.green : Colors.orange,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Robot Status',
+                              style: TextStyle(color: muted, fontSize: 11),
+                            ),
+                            Text(
+                              readinessTitle,
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                                color: isHardwareReady
+                                    ? Colors.green
+                                    : Colors.orange,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
 
           const SizedBox(height: 25),
@@ -463,9 +535,9 @@ class DashboardScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 12),
                     const Text(
-                      'ROBOTIC ARM',
+                      'SMART ROBOTIC ARM · 3DOF',
                       style: TextStyle(
-                        letterSpacing: 2,
+                        letterSpacing: 1.6,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
@@ -497,9 +569,9 @@ class DashboardScreen extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(
                 child: QuickCard(
-                  icon: Icons.tune,
-                  title: 'Servo Control',
-                  subtitle: 'Motor angles',
+                  icon: Icons.health_and_safety_outlined,
+                  title: 'Diagnostics',
+                  subtitle: 'Checks & calibration',
                   onTap: () => onNavigate(2),
                 ),
               ),
