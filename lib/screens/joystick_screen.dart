@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/servo_model.dart';
 import '../providers/robot_provider.dart';
 import '../services/esp32_service.dart';
 import '../widgets/custom_joystick.dart';
@@ -25,7 +26,6 @@ class _JoystickScreenState extends State<JoystickScreen> {
   double x = 0;
   double y = 0;
   double speed = 50;
-  bool gripperOpen = true;
   DateTime? _lastJoystickSentAt;
 
   Future<void> _sendJoystickCommand(
@@ -33,7 +33,13 @@ class _JoystickScreenState extends State<JoystickScreen> {
     Esp32Service esp32,
     Offset value,
   ) async {
-    if (robot.isDemoMode || !robot.canUseJoystick || !esp32.connected) return;
+    if (robot.isDemoMode ||
+        !robot.canUseJoystick ||
+        !esp32.connected ||
+        !robot.isFullyCalibrated ||
+        robot.emergencyStopped) {
+      return;
+    }
 
     final isNeutral = value == Offset.zero;
     final now = DateTime.now();
@@ -43,11 +49,17 @@ class _JoystickScreenState extends State<JoystickScreen> {
       return;
     }
 
+    if (robot.emergencyStopped) return;
+
     _lastJoystickSentAt = now;
+    final mappedX = double.parse(value.dx.toStringAsFixed(2));
+    final mappedY = double.parse(value.dy.toStringAsFixed(2));
     final result = await esp32.sendCommand({
       'type': 'joystick',
-      'x': double.parse(value.dx.toStringAsFixed(2)),
-      'y': double.parse(value.dy.toStringAsFixed(2)),
+      'x': mappedX,
+      'y': mappedY,
+      'base': mappedX,
+      'shoulder': mappedY,
       'speed': speed.round(),
     });
 
@@ -56,14 +68,12 @@ class _JoystickScreenState extends State<JoystickScreen> {
     }
   }
 
-  Future<void> _sendGripperCommand(
+  Future<void> _sendGripperIntent(
     RobotProvider robot,
     Esp32Service esp32,
-    bool open,
+    GripperIntent intent,
   ) async {
-    setState(() {
-      gripperOpen = open;
-    });
+    robot.setGripperIntent(intent);
 
     if (robot.isDemoMode || !robot.canUseJoystick) return;
 
@@ -80,7 +90,26 @@ class _JoystickScreenState extends State<JoystickScreen> {
       return;
     }
 
-    final result = await esp32.sendCommand({'type': 'gripper', 'open': open});
+    if (!robot.isJointCalibrated('Gripper')) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Calibration required for GRIPPER (M5) before hardware movement. Configure in Settings.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    if (robot.emergencyStopped) return;
+
+    final result = await esp32.sendCommand({
+      'type': 'gripper',
+      'action': intent.label,
+      'open': intent == GripperIntent.open,
+    });
     if (mounted) {
       showCommandFeedback(context, result);
     }
@@ -106,7 +135,7 @@ class _JoystickScreenState extends State<JoystickScreen> {
 
   void _showUnavailableMessage(BuildContext context, RobotProvider robot) {
     final message = robot.emergencyStopped
-        ? 'Controls are locked. Tap RESUME CONTROLS to unlock.'
+        ? 'Controls are locked by software Emergency Stop. Tap RESUME CONTROLS to unlock.'
         : 'Joystick disabled in Preset Mode. Switch to Manual or Demo Mode in Settings.';
 
     ScaffoldMessenger.of(context)
@@ -120,12 +149,16 @@ class _JoystickScreenState extends State<JoystickScreen> {
     final esp32 = context.watch<Esp32Service>();
     final stopped = robot.emergencyStopped;
     final canControl = robot.canUseJoystick;
+    final gripperIntent = robot.gripperIntent;
 
     final displayX = canControl ? x : 0.0;
     final displayY = canControl ? y : 0.0;
 
     final modeBadgeText = switch (robot.mode) {
-      RobotMode.manual => 'MANUAL MODE',
+      RobotMode.manual =>
+        robot.isFullyCalibrated
+            ? 'MANUAL MODE · CALIBRATED'
+            : 'MANUAL MODE · UNCALIBRATED (${robot.calibratedJointCount}/5)',
       RobotMode.preset => 'PRESET MODE (LOCKED)',
       RobotMode.demo => 'DEMO MODE · SIMULATED',
     };
@@ -196,7 +229,10 @@ class _JoystickScreenState extends State<JoystickScreen> {
                           child: Text(
                             modeBadgeText,
                             style: TextStyle(
-                              color: robot.isPresetMode
+                              color:
+                                  robot.isPresetMode ||
+                                      (robot.isManualMode &&
+                                          !robot.isFullyCalibrated)
                                   ? Colors.orange
                                   : robot.isDemoMode
                                   ? gameBlue
@@ -212,12 +248,12 @@ class _JoystickScreenState extends State<JoystickScreen> {
                       const SizedBox(height: 5),
 
                       const Text(
-                        'MOVEMENT CONTROL',
+                        'BASE (X) · SHOULDER (Y)',
                         style: TextStyle(
                           color: gameBlue,
-                          fontSize: 12,
+                          fontSize: 11,
                           fontWeight: FontWeight.bold,
-                          letterSpacing: 2,
+                          letterSpacing: 1.5,
                         ),
                       ),
 
@@ -246,10 +282,10 @@ class _JoystickScreenState extends State<JoystickScreen> {
                       ),
 
                       Text(
-                        'X: ${displayX.toStringAsFixed(2)}    Y: ${displayY.toStringAsFixed(2)}',
+                        'BASE: ${displayX.toStringAsFixed(2)}    SHOULDER: ${displayY.toStringAsFixed(2)}',
                         style: const TextStyle(
                           color: gameMuted,
-                          fontSize: 13,
+                          fontSize: 12,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -362,7 +398,7 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   const Text(
-                                    'GRIPPER CONTROL',
+                                    'GRIPPER (M5 · LINKAGE)',
                                     style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.bold,
@@ -375,26 +411,40 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                         child: _button(
                                           'OPEN',
                                           Icons.open_in_full,
-                                          gripperOpen,
+                                          gripperIntent == GripperIntent.open,
                                           canControl,
-                                          () => _sendGripperCommand(
+                                          () => _sendGripperIntent(
                                             robot,
                                             esp32,
-                                            true,
+                                            GripperIntent.open,
                                           ),
                                         ),
                                       ),
-                                      const SizedBox(width: 10),
+                                      const SizedBox(width: 8),
                                       Expanded(
                                         child: _button(
                                           'CLOSE',
                                           Icons.close_fullscreen,
-                                          !gripperOpen,
+                                          gripperIntent == GripperIntent.close,
                                           canControl,
-                                          () => _sendGripperCommand(
+                                          () => _sendGripperIntent(
                                             robot,
                                             esp32,
-                                            false,
+                                            GripperIntent.close,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: _button(
+                                          'STOP',
+                                          Icons.pause_circle_outline,
+                                          gripperIntent == GripperIntent.stop,
+                                          canControl,
+                                          () => _sendGripperIntent(
+                                            robot,
+                                            esp32,
+                                            GripperIntent.stop,
                                           ),
                                         ),
                                       ),
@@ -440,7 +490,7 @@ class _JoystickScreenState extends State<JoystickScreen> {
                             const Padding(
                               padding: EdgeInsets.only(top: 8),
                               child: Text(
-                                'SOFTWARE E-STOP ACTIVE · CONTROLS LOCKED',
+                                'SOFTWARE E-STOP ACTIVE (NOT A POWER CUTOFF)',
                                 style: TextStyle(
                                   color: Colors.redAccent,
                                   fontSize: 10,

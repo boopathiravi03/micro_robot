@@ -9,7 +9,7 @@ class ServoScreen extends StatelessWidget {
 
   void _showUnavailableMessage(BuildContext context, RobotProvider robot) {
     final message = robot.emergencyStopped
-        ? 'Controls are locked by Emergency Stop. Resume controls on the Control screen.'
+        ? 'Controls are locked by software Emergency Stop. Resume controls on the Control screen.'
         : 'Servo sliders are disabled in Preset Mode. Switch to Manual or Demo Mode in Settings.';
 
     ScaffoldMessenger.of(context)
@@ -21,7 +21,7 @@ class ServoScreen extends StatelessWidget {
     BuildContext context,
     RobotProvider robot,
     Esp32Service esp32,
-    String servo,
+    String jointKey,
     double angle,
   ) async {
     if (robot.isDemoMode || !robot.canUseServos) return;
@@ -39,9 +39,26 @@ class ServoScreen extends StatelessWidget {
       return;
     }
 
+    if (!robot.isJointCalibrated(jointKey)) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Calibration required for $jointKey before hardware movement. Configure in Settings.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    if (robot.emergencyStopped) return;
+
+    final profile = robot.profileFor(jointKey);
     final result = await esp32.sendCommand({
       'type': 'servo',
-      'servo': servo,
+      if (profile != null) 'motor': profile.motorId,
+      'servo': jointKey,
       'angle': angle.round(),
     });
 
@@ -75,6 +92,21 @@ class ServoScreen extends StatelessWidget {
       return;
     }
 
+    if (!robot.isFullyCalibrated) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Calibration required for all 5 joints before hardware reset. Configure in Settings.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    if (robot.emergencyStopped) return;
+
     final result = await esp32.sendCommand({'type': 'reset'});
     if (result.success) {
       robot.resetAngles();
@@ -89,6 +121,7 @@ class ServoScreen extends StatelessWidget {
     final robot = context.watch<RobotProvider>();
     final esp32 = context.watch<Esp32Service>();
     final angles = robot.angles;
+    final profiles = robot.servoProfiles;
     final canUseServos = robot.canUseServos;
 
     final String bannerText;
@@ -97,7 +130,7 @@ class ServoScreen extends StatelessWidget {
 
     if (robot.emergencyStopped) {
       bannerText =
-          'Emergency Stop Active · Servo controls are locked until resumed.';
+          'Software Emergency Stop Active · Servo controls are locked until resumed.';
       bannerIcon = Icons.emergency;
       bannerColor = Colors.redAccent;
     } else if (robot.isPresetMode) {
@@ -107,16 +140,29 @@ class ServoScreen extends StatelessWidget {
       bannerColor = Colors.orange;
     } else if (robot.isDemoMode) {
       bannerText =
-          'DEMO MODE · Simulated positions only (${esp32.connected ? "ESP32 connected" : "ESP32 disconnected"})';
+          'DEMO MODE · Simulated v4 angles only (${robot.calibratedJointCount}/5 calibrated)';
       bannerIcon = Icons.play_circle_outline;
       bannerColor = const Color(0xFF38BDF8);
+    } else if (!robot.isFullyCalibrated) {
+      bannerText =
+          'Manual Mode · Calibration required (${robot.calibratedJointCount}/5 verified) before hardware movement.';
+      bannerIcon = Icons.tune;
+      bannerColor = Colors.orange;
     } else {
       bannerText = esp32.connected
-          ? 'Manual Mode · ESP32 connected'
+          ? 'Manual Mode · ESP32 connected · 5/5 Calibrated'
           : 'Manual Mode · ESP32 disconnected (Connect in Settings)';
       bannerIcon = esp32.connected ? Icons.wifi : Icons.wifi_off;
       bannerColor = esp32.connected ? Colors.green : Colors.orange;
     }
+
+    final jointConfigs = [
+      ('Base', 'Rotate the arm', Icons.rotate_right),
+      ('Shoulder', 'Raise and lower the arm', Icons.accessibility_new),
+      ('Elbow', 'Bend the robotic arm', Icons.pan_tool_alt),
+      ('Wrist', 'Adjust wrist position', Icons.front_hand),
+      ('Gripper', 'Synchronized dual-finger linkage', Icons.back_hand),
+    ];
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -130,7 +176,7 @@ class ServoScreen extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             const Text(
-              'Control individual robotic arm motors',
+              'Smart Robotic Arm v4 · 5-joint control',
               style: TextStyle(color: Colors.white54),
             ),
             const SizedBox(height: 20),
@@ -186,103 +232,37 @@ class ServoScreen extends StatelessWidget {
                   ? null
                   : () => _showUnavailableMessage(context, robot),
               child: Column(
-                children: [
-                  ServoSlider(
-                    name: 'Base Rotation',
-                    description: 'Rotate the entire arm',
-                    icon: Icons.rotate_right,
-                    angle: angles['Base']!,
+                children: jointConfigs.map((cfg) {
+                  final key = cfg.$1;
+                  final actionDesc = cfg.$2;
+                  final icon = cfg.$3;
+                  final profile = profiles[key]!;
+                  final calStatus = profile.isCalibrated
+                      ? 'Calibrated (${profile.minLimit.round()}°–${profile.maxLimit.round()}°)'
+                      : 'Uncalibrated · Demo range';
+
+                  return ServoSlider(
+                    name: profile.label,
+                    description:
+                        '${profile.motorId} (${profile.servoType}) · $actionDesc · $calStatus',
+                    icon: icon,
+                    angle: angles[key]!,
+                    min: profile.minLimit,
+                    max: profile.maxLimit,
                     onChanged: canUseServos
-                        ? (v) => robot.updateAngle('Base', v)
+                        ? (v) => robot.updateAngle(key, v)
                         : null,
                     onChangeEnd: canUseServos
-                        ? (v) => _sendServoCommand(
-                            context,
-                            robot,
-                            esp32,
-                            'Base',
-                            v,
-                          )
+                        ? (v) =>
+                              _sendServoCommand(context, robot, esp32, key, v)
                         : null,
-                  ),
-                  ServoSlider(
-                    name: 'Shoulder',
-                    description: 'Raise and lower the arm',
-                    icon: Icons.accessibility_new,
-                    angle: angles['Shoulder']!,
-                    onChanged: canUseServos
-                        ? (v) => robot.updateAngle('Shoulder', v)
-                        : null,
-                    onChangeEnd: canUseServos
-                        ? (v) => _sendServoCommand(
-                            context,
-                            robot,
-                            esp32,
-                            'Shoulder',
-                            v,
-                          )
-                        : null,
-                  ),
-                  ServoSlider(
-                    name: 'Elbow',
-                    description: 'Bend the robotic arm',
-                    icon: Icons.pan_tool_alt,
-                    angle: angles['Elbow']!,
-                    onChanged: canUseServos
-                        ? (v) => robot.updateAngle('Elbow', v)
-                        : null,
-                    onChangeEnd: canUseServos
-                        ? (v) => _sendServoCommand(
-                            context,
-                            robot,
-                            esp32,
-                            'Elbow',
-                            v,
-                          )
-                        : null,
-                  ),
-                  ServoSlider(
-                    name: 'Wrist',
-                    description: 'Adjust wrist position',
-                    icon: Icons.front_hand,
-                    angle: angles['Wrist']!,
-                    onChanged: canUseServos
-                        ? (v) => robot.updateAngle('Wrist', v)
-                        : null,
-                    onChangeEnd: canUseServos
-                        ? (v) => _sendServoCommand(
-                            context,
-                            robot,
-                            esp32,
-                            'Wrist',
-                            v,
-                          )
-                        : null,
-                  ),
-                  ServoSlider(
-                    name: 'Gripper',
-                    description: 'Open and close the gripper',
-                    icon: Icons.back_hand,
-                    angle: angles['Gripper']!,
-                    onChanged: canUseServos
-                        ? (v) => robot.updateAngle('Gripper', v)
-                        : null,
-                    onChangeEnd: canUseServos
-                        ? (v) => _sendServoCommand(
-                            context,
-                            robot,
-                            esp32,
-                            'Gripper',
-                            v,
-                          )
-                        : null,
-                  ),
-                ],
+                  );
+                }).toList(),
               ),
             ),
             const SizedBox(height: 10),
             const Text(
-              'These are simulated positions until connected to an ESP32.',
+              'Demo angles (0°–180°) are not verified mechanical travel limits until physical calibration is completed.',
               style: TextStyle(color: Colors.white54, fontSize: 12),
               textAlign: TextAlign.center,
             ),

@@ -5,6 +5,8 @@ class ServoSlider extends StatelessWidget {
   final String description;
   final IconData icon;
   final double angle;
+  final double min;
+  final double max;
   final ValueChanged<double>? onChanged;
   final ValueChanged<double>? onChangeEnd;
 
@@ -14,6 +16,8 @@ class ServoSlider extends StatelessWidget {
     required this.description,
     required this.icon,
     required this.angle,
+    this.min = 0,
+    this.max = 180,
     required this.onChanged,
     this.onChangeEnd,
   });
@@ -77,20 +81,29 @@ class ServoSlider extends StatelessWidget {
             ],
           ),
           Slider(
-            value: angle,
-            min: 0,
-            max: 180,
-            divisions: 180,
+            value: angle.clamp(min, max).toDouble(),
+            min: min,
+            max: max,
+            divisions: (max - min).round().clamp(1, 180),
             activeColor: const Color(0xFF38BDF8),
             onChanged: onChanged,
             onChangeEnd: onChangeEnd,
           ),
-          const Row(
+          Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('0°', style: TextStyle(color: Colors.white38)),
-              Text('90°', style: TextStyle(color: Colors.white38)),
-              Text('180°', style: TextStyle(color: Colors.white38)),
+              Text(
+                '${min.round()}°',
+                style: const TextStyle(color: Colors.white38),
+              ),
+              Text(
+                '${((min + max) / 2).round()}°',
+                style: const TextStyle(color: Colors.white38),
+              ),
+              Text(
+                '${max.round()}°',
+                style: const TextStyle(color: Colors.white38),
+              ),
             ],
           ),
         ],

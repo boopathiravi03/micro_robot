@@ -381,6 +381,57 @@ class DashboardScreen extends StatelessWidget {
             ],
           ),
 
+          const SizedBox(height: 12),
+
+          InkWell(
+            onTap: () => onNavigate(3),
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: panel,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white10),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    robot.isFullyCalibrated ? Icons.verified : Icons.tune,
+                    color: robot.isFullyCalibrated
+                        ? Colors.green
+                        : Colors.orange,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'v4 Servo Calibration',
+                          style: TextStyle(color: muted, fontSize: 11),
+                        ),
+                        Text(
+                          robot.isFullyCalibrated
+                              ? '5/5 Joints Verified'
+                              : 'Uncalibrated (${robot.calibratedJointCount}/5 verified)',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                            color: robot.isFullyCalibrated
+                                ? Colors.green
+                                : Colors.orange,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right, color: muted),
+                ],
+              ),
+            ),
+          ),
+
           const SizedBox(height: 25),
 
           heading('Robotic Arm', 'Your robot at a glance'),

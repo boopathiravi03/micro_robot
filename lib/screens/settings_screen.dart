@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/servo_model.dart';
 import '../providers/robot_provider.dart';
 import '../services/esp32_service.dart';
 
@@ -66,6 +67,93 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _service?.removeListener(_syncLoadedIp);
     ipController.dispose();
     super.dispose();
+  }
+
+  Future<void> _showCalibrationDialog(
+    BuildContext context,
+    ServoProfile profile,
+  ) async {
+    final minCtrl = TextEditingController(
+      text: profile.minLimit.round().toString(),
+    );
+    final centerCtrl = TextEditingController(
+      text: profile.logicalCenter.round().toString(),
+    );
+    final maxCtrl = TextEditingController(
+      text: profile.maxLimit.round().toString(),
+    );
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF151F30),
+        title: Text(
+          '${profile.motorId} · ${profile.label} (${profile.servoType})',
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Enter verified mechanical limits (0°–180°) after physical ESP32 testing:',
+              style: TextStyle(fontSize: 12, color: Colors.white70),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: minCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Min Angle (°)'),
+            ),
+            TextField(
+              controller: centerCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Center Angle (°)'),
+            ),
+            TextField(
+              controller: maxCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Max Angle (°)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final minV = double.tryParse(minCtrl.text.trim());
+              final centerV = double.tryParse(centerCtrl.text.trim());
+              final maxV = double.tryParse(maxCtrl.text.trim());
+              if (minV == null || centerV == null || maxV == null) return;
+              final ok = await context
+                  .read<RobotProvider>()
+                  .saveJointCalibration(
+                    profile.jointKey,
+                    minLimit: minV,
+                    maxLimit: maxV,
+                    center: centerV,
+                  );
+              if (dialogContext.mounted && ok) {
+                Navigator.pop(dialogContext, true);
+              }
+            },
+            child: const Text('Save Verified Limits'),
+          ),
+        ],
+      ),
+    );
+
+    minCtrl.dispose();
+    centerCtrl.dispose();
+    maxCtrl.dispose();
+
+    if (saved == true && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${profile.label} calibration saved.')),
+      );
+    }
   }
 
   @override
@@ -228,6 +316,88 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       height: 1.5,
                     ),
                   ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 25),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'v4 Servo Calibration',
+                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+                ),
+                Text(
+                  '${robot.calibratedJointCount}/5 verified',
+                  style: TextStyle(
+                    color: robot.isFullyCalibrated
+                        ? Colors.green
+                        : Colors.orange,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFF151F30),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Hardware movement in Manual/Preset modes is blocked until physical servo limits are verified.',
+                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    GripperReferenceTargets.disclaimer,
+                    style: TextStyle(color: Colors.white54, fontSize: 11),
+                  ),
+                  const SizedBox(height: 12),
+                  ...robot.servoProfiles.values.map((profile) {
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(
+                        '${profile.motorId} · ${profile.label} (${profile.servoType})',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      subtitle: Text(
+                        profile.isCalibrated
+                            ? 'Calibrated: ${profile.minLimit.round()}°–${profile.maxLimit.round()}° (Center ${profile.logicalCenter.round()}°)'
+                            : 'Uncalibrated · Demo range only',
+                        style: TextStyle(
+                          color: profile.isCalibrated
+                              ? Colors.green
+                              : Colors.orange,
+                          fontSize: 12,
+                        ),
+                      ),
+                      trailing: TextButton(
+                        onPressed: () =>
+                            _showCalibrationDialog(context, profile),
+                        child: Text(
+                          profile.isCalibrated ? 'Edit' : 'Calibrate',
+                        ),
+                      ),
+                    );
+                  }),
+                  if (robot.calibratedJointCount > 0)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: robot.resetCalibration,
+                        child: const Text(
+                          'Reset All Calibration',
+                          style: TextStyle(color: Colors.orange),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),

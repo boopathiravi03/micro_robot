@@ -124,6 +124,34 @@ class PresetsScreen extends StatelessWidget {
       return;
     }
 
+    if (!robot.isFullyCalibrated) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Calibration required for all 5 joints before sending presets to hardware.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    if (!robot.isPresetWithinLimits(preset)) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Preset angles exceed calibrated joint limits and cannot be sent.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    if (robot.emergencyStopped) return;
+
     final result = await esp32.sendCommand({
       'type': 'preset',
       'id': preset.id,
@@ -371,7 +399,7 @@ class _PresetCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      preset.isCustom ? 'Custom position' : 'Built-in position',
+                      '${preset.isCustom ? 'Custom position' : 'Built-in position'} · ${preset.isCalibrated ? 'Calibrated' : 'Uncalibrated demo angles'}',
                       style: const TextStyle(
                         color: Colors.white54,
                         fontSize: 11,

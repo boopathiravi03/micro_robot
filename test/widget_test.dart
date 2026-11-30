@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -6,11 +7,13 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:micro_robot/main.dart';
+import 'package:micro_robot/models/servo_model.dart';
 import 'package:micro_robot/providers/robot_provider.dart';
 import 'package:micro_robot/screens/joystick_screen.dart';
 import 'package:micro_robot/screens/presets_screen.dart';
 import 'package:micro_robot/screens/servo_screen.dart';
 import 'package:micro_robot/services/esp32_service.dart';
+import 'package:micro_robot/widgets/custom_joystick.dart';
 
 void main() {
   testWidgets('MicroRobotApp renders dashboard', (WidgetTester tester) async {
@@ -260,6 +263,12 @@ void main() {
       final esp32 = Esp32Service(client: mockClient);
       await esp32.connect();
       await robot.setMode(RobotMode.manual);
+      await robot.saveJointCalibration(
+        'Gripper',
+        minLimit: 60,
+        maxLimit: 175,
+        center: 90,
+      );
 
       await tester.pumpWidget(
         MultiProvider(
@@ -336,4 +345,152 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(esp2.ipAddress, '192.168.4.55');
   });
+
+  test(
+    'v4 five-joint configuration, calibration persistence, and preset limit validation',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final robot1 = RobotProvider();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(robot1.servoProfiles.length, 5);
+      expect(robot1.profileFor('Base')?.motorId, 'M1');
+      expect(robot1.profileFor('Base')?.servoType, 'MG996R');
+      expect(robot1.profileFor('Shoulder')?.motorId, 'M2');
+      expect(robot1.profileFor('Elbow')?.motorId, 'M3');
+      expect(robot1.profileFor('Wrist')?.motorId, 'M4');
+      expect(robot1.profileFor('Wrist')?.servoType, 'MG90S');
+      expect(robot1.profileFor('Gripper')?.motorId, 'M5');
+      expect(robot1.isFullyCalibrated, false);
+      expect(robot1.canSendHardwareCommands, false);
+
+      // Invalid calibration range rejected
+      expect(
+        await robot1.saveJointCalibration(
+          'Base',
+          minLimit: 120,
+          maxLimit: 80,
+          center: 90,
+        ),
+        false,
+      );
+
+      // Calibrate all 5 joints
+      for (final key in ['Base', 'Shoulder', 'Elbow', 'Wrist', 'Gripper']) {
+        expect(
+          await robot1.saveJointCalibration(
+            key,
+            minLimit: 30,
+            maxLimit: 150,
+            center: 90,
+          ),
+          true,
+        );
+      }
+      expect(robot1.isFullyCalibrated, true);
+
+      // Pick preset has Elbow=60, Wrist=100, Gripper=30 (within 30..150)
+      final pick = robot1.builtInPresets.firstWhere((p) => p.id == 'pick');
+      expect(robot1.isPresetWithinLimits(pick), true);
+
+      // Out-of-limits preset is rejected by isPresetWithinLimits
+      const outOfRange = RobotPreset(
+        id: 'bad',
+        name: 'Out of Range',
+        angles: {
+          'Base': 10,
+          'Shoulder': 90,
+          'Elbow': 90,
+          'Wrist': 90,
+          'Gripper': 90,
+        },
+      );
+      expect(robot1.isPresetWithinLimits(outOfRange), false);
+
+      // Calibration persists across provider restart
+      final robot2 = RobotProvider();
+      await Future<void>.delayed(Duration.zero);
+      expect(robot2.isFullyCalibrated, true);
+      expect(robot2.profileFor('Base')?.minLimit, 30);
+      expect(robot2.profileFor('Base')?.maxLimit, 150);
+    },
+  );
+
+  testWidgets(
+    'Calibration blocks uncalibrated hardware commands; Gripper OPEN/CLOSE/STOP and Joystick X/Y mapping work',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final sentPayloads = <Map<String, dynamic>>[];
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') return http.Response('ok', 200);
+        if (request.url.path == '/control') {
+          sentPayloads.add(
+            Map<String, dynamic>.from(jsonDecode(request.body) as Map),
+          );
+        }
+        return http.Response('ok', 200);
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: mockClient);
+      await esp32.connect();
+      await robot.setMode(RobotMode.manual);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: JoystickScreen(onExit: () {})),
+          ),
+        ),
+      );
+
+      // Uncalibrated gripper command must be blocked
+      await tester.tap(find.text('CLOSE'));
+      await tester.pump();
+      expect(sentPayloads, isEmpty);
+      expect(find.textContaining('Calibration required'), findsOneWidget);
+
+      // Calibrate all joints, then test Gripper OPEN / CLOSE / STOP
+      for (final key in ['Base', 'Shoulder', 'Elbow', 'Wrist', 'Gripper']) {
+        await robot.saveJointCalibration(
+          key,
+          minLimit: 20,
+          maxLimit: 175,
+          center: 90,
+        );
+      }
+      await tester.pump();
+
+      await tester.tap(find.text('OPEN'));
+      await tester.pump();
+      expect(sentPayloads.last['type'], 'gripper');
+      expect(sentPayloads.last['action'], 'OPEN');
+
+      await tester.tap(find.text('STOP'));
+      await tester.pump();
+      expect(sentPayloads.last['type'], 'gripper');
+      expect(sentPayloads.last['action'], 'STOP');
+
+      // Drag joystick and release -> sends base/shoulder mapping and neutral 0,0 on release
+      final joystickFinder = find.byType(CustomJoystick);
+      await tester.drag(joystickFinder, const Offset(40, -30));
+      await tester.pump();
+      expect(
+        sentPayloads.any(
+          (p) =>
+              p['type'] == 'joystick' &&
+              p.containsKey('base') &&
+              p.containsKey('shoulder'),
+        ),
+        true,
+      );
+      expect(sentPayloads.last['type'], 'joystick');
+      expect(sentPayloads.last['x'], 0.0);
+      expect(sentPayloads.last['y'], 0.0);
+    },
+  );
 }
