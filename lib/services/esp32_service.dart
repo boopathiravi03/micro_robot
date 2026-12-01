@@ -471,7 +471,7 @@ class Esp32Service extends ChangeNotifier {
 
   /// Sends the sequential ESP32 startup self-test command.
   Future<CommandResult> startSelfTest({
-    int delta = 5,
+    int delta = 3,
     int dwellMs = 250,
   }) async {
     return sendCommand({

@@ -28,17 +28,21 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
   static const Color _blue = Color(0xFF38BDF8);
   static const Color _muted = Color(0xFF94A3B8);
 
-  static const List<({String id, String label})> _servos = [
-    (id: 'J1', label: 'J1 Base'),
-    (id: 'J2', label: 'J2 Shoulder'),
-    (id: 'J3', label: 'J3 Elbow'),
-    (id: 'G1', label: 'G1 Gripper'),
+  static const List<({String id, String label, String doneText})> _servos = [
+    (id: 'J1', label: 'J1 Base', doneText: 'BASE TEST COMPLETED'),
+    (id: 'J2', label: 'J2 Shoulder', doneText: 'SHOULDER TEST COMPLETED'),
+    (id: 'J3', label: 'J3 Elbow', doneText: 'ELBOW TEST COMPLETED'),
+    (id: 'G1', label: 'G1 Gripper', doneText: 'GRIPPER TEST COMPLETED'),
   ];
+
+  static const Duration _startupTimeout = Duration(seconds: 25);
 
   _StartupPhase _phase = _StartupPhase.connecting;
   String _statusMessage = 'Connecting to ESP32 at 192.168.4.1...';
   Timer? _pollTimer;
+  Timer? _watchdogTimer;
   bool _pollInFlight = false;
+  bool _sequenceStarted = false;
   bool _seenActive = false;
   int _highestServoIndex = -1;
 
@@ -61,6 +65,8 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
   void _stopPolling() {
     _pollTimer?.cancel();
     _pollTimer = null;
+    _watchdogTimer?.cancel();
+    _watchdogTimer = null;
   }
 
   int _resolveServoIndex(String raw) {
@@ -74,6 +80,9 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
   }
 
   Future<void> _beginStartupSequence() async {
+    if (_sequenceStarted) return;
+    _sequenceStarted = true;
+
     final robot = context.read<RobotProvider>();
     final esp32 = context.read<Esp32Service>();
 
@@ -135,7 +144,7 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
       _statusMessage = 'Sending sequential self-test command...';
     });
 
-    final startRes = await esp32.startSelfTest(delta: 5, dwellMs: 250);
+    final startRes = await esp32.startSelfTest(delta: 3, dwellMs: 250);
     if (!mounted) return;
 
     if (!startRes.success) {
@@ -157,6 +166,21 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
     setState(() {
       _phase = _StartupPhase.running;
       _statusMessage = 'Monitoring ESP32 startup sequence...';
+    });
+
+    _watchdogTimer = Timer(_startupTimeout, () {
+      if (!mounted || _phase != _StartupPhase.running) return;
+      _stopPolling();
+      final failedMotor =
+          _highestServoIndex >= 0 && _highestServoIndex < _servos.length
+          ? _servos[_highestServoIndex].label
+          : 'Startup sequence';
+      unawaited(esp32.sendCommand({'type': 'self_test_stop'}));
+      setState(() {
+        _phase = _StartupPhase.interrupted;
+        _statusMessage =
+            '$failedMotor failed: test_timeout (did not finish within ${_startupTimeout.inSeconds}s).';
+      });
     });
 
     _pollTimer = Timer.periodic(
@@ -217,19 +241,36 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
       _seenActive = true;
     }
 
-    final currentIdx = _resolveServoIndex(status.selfTestCurrentServo);
+    final currentIdx = _resolveServoIndex(
+      status.selfTestCurrentServo.isNotEmpty
+          ? status.selfTestCurrentServo
+          : status.selfTestState,
+    );
+    String? completedJointBanner;
     if (currentIdx > _highestServoIndex) {
+      if (_highestServoIndex >= 0 && _highestServoIndex < _servos.length) {
+        completedJointBanner = _servos[_highestServoIndex].doneText;
+      }
       _highestServoIndex = currentIdx;
     }
 
     final stateNorm = status.selfTestState.toLowerCase();
     if (stateNorm == 'stopped' ||
+        stateNorm == 'test_timeout' ||
+        stateNorm == 'connection_failed' ||
+        stateNorm == 'aborted_emergency_stop' ||
         stateNorm == 'error' ||
         stateNorm == 'failed') {
       _stopPolling();
+      final failedMotor =
+          _highestServoIndex >= 0 && _highestServoIndex < _servos.length
+          ? _servos[_highestServoIndex].label
+          : 'Startup sequence';
       setState(() {
-        _phase = _StartupPhase.interrupted;
-        _statusMessage = 'Startup test interrupted (${status.selfTestState}).';
+        _phase = stateNorm == 'aborted_emergency_stop'
+            ? _StartupPhase.emergencyStopped
+            : _StartupPhase.interrupted;
+        _statusMessage = '$failedMotor failed: ${status.selfTestState}.';
       });
       return;
     }
@@ -239,7 +280,7 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
       setState(() {
         _phase = _StartupPhase.completed;
         _highestServoIndex = _servos.length;
-        _statusMessage = 'Startup command sequence completed.';
+        _statusMessage = 'ROBOT READY';
       });
       return;
     }
@@ -254,7 +295,9 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
     }
 
     setState(() {
-      _statusMessage = status.selfTestCurrentServo.isNotEmpty
+      _statusMessage = completedJointBanner != null
+          ? '$completedJointBanner · Testing ${status.selfTestCurrentServo}...'
+          : status.selfTestCurrentServo.isNotEmpty
           ? 'Testing ${status.selfTestCurrentServo}...'
           : 'Running startup sequence...';
     });
@@ -282,7 +325,11 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
     final esp32 = context.watch<Esp32Service>();
     final status = esp32.lastStatus;
     final currentIdx = status != null
-        ? _resolveServoIndex(status.selfTestCurrentServo)
+        ? _resolveServoIndex(
+            status.selfTestCurrentServo.isNotEmpty
+                ? status.selfTestCurrentServo
+                : status.selfTestState,
+          )
         : -1;
     final progressValue = _phase == _StartupPhase.completed
         ? 1.0
@@ -409,9 +456,7 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
                       padding: const EdgeInsets.only(bottom: 8),
                       child: _statusRow(
                         title: '${_servos[i].label} – $label',
-                        stateLabel: isDone
-                            ? 'Command sequence completed'
-                            : label,
+                        stateLabel: isDone ? _servos[i].doneText : label,
                         color: color,
                         icon: isCurrent
                             ? Icons.sync
@@ -480,7 +525,7 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
         ),
         const SizedBox(height: 8),
         const Text(
-          'Startup command sequence completed',
+          'Startup command sequence completed (no physical position sensor)',
           textAlign: TextAlign.center,
           style: TextStyle(color: _blue, fontSize: 13),
         ),
@@ -496,11 +541,15 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
             children: [
               _SummaryLine(label: 'ESP32', value: 'Connected'),
               SizedBox(height: 8),
-              _SummaryLine(label: 'Startup sequence', value: 'Completed'),
+              _SummaryLine(label: 'Base', value: 'Completed'),
               SizedBox(height: 8),
-              _SummaryLine(label: 'Servo commands', value: '4 channels'),
+              _SummaryLine(label: 'Shoulder', value: 'Completed'),
               SizedBox(height: 8),
-              _SummaryLine(label: 'Emergency Stop', value: 'Inactive'),
+              _SummaryLine(label: 'Elbow', value: 'Completed'),
+              SizedBox(height: 8),
+              _SummaryLine(label: 'Gripper', value: 'Completed'),
+              SizedBox(height: 8),
+              _SummaryLine(label: 'Startup', value: 'Completed'),
               SizedBox(height: 8),
               _SummaryLine(label: 'Robot', value: 'Ready'),
             ],

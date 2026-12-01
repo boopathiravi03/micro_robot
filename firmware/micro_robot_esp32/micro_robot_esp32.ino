@@ -56,6 +56,7 @@ int motionStep = 2; // degrees per 20 ms tick; speed commands adjust this.
 bool joystickActive = false;
 unsigned long lastJoystickCommandTime = 0;
 static const unsigned long JOYSTICK_TIMEOUT_MS = 400;
+static const unsigned long SELF_TEST_PHASE_TIMEOUT_MS = 5000;
 
 String lastCommand = "none";
 String lastError = "";
@@ -97,6 +98,21 @@ bool allAtTarget() {
     if (currentAngle[i] != targetAngle[i]) return false;
   }
   return true;
+}
+
+bool isJointAtTarget(int index) {
+  if (index < 0 || index >= SERVO_COUNT) return false;
+  return currentAngle[index] == targetAngle[index];
+}
+
+String selfTestStateForJoint(int index) {
+  switch (index) {
+    case 0: return "testing_base";
+    case 1: return "testing_shoulder";
+    case 2: return "testing_elbow";
+    case 3: return "testing_gripper";
+    default: return "idle";
+  }
 }
 
 void attachServo(int index) {
@@ -155,15 +171,20 @@ void updateMotion() {
 
   bool moving = false;
   for (int i = 0; i < SERVO_COUNT; i++) {
+    bool jointMoved = false;
     if (currentAngle[i] < targetAngle[i]) {
       currentAngle[i] = min(currentAngle[i] + motionStep, targetAngle[i]);
+      jointMoved = true;
       moving = true;
     } else if (currentAngle[i] > targetAngle[i]) {
       currentAngle[i] = max(currentAngle[i] - motionStep, targetAngle[i]);
+      jointMoved = true;
       moving = true;
     }
 
-    if (servoAttached[i]) servos[i].write(currentAngle[i]);
+    if (jointMoved && servoAttached[i]) {
+      servos[i].write(currentAngle[i]);
+    }
   }
 
   motionActive = moving;
@@ -199,6 +220,12 @@ void updateJoystickTimeout() {
 void updateSelfTest() {
   if (!selfTestActive || emergencyStopped || !ENABLE_SERVO_OUTPUT) return;
 
+  if (selfTestServoIndex < 0 || selfTestServoIndex >= SERVO_COUNT) {
+    stopSelfTest("failed");
+    Serial.println("[SELF_TEST] Invalid servo index; aborted.");
+    return;
+  }
+
   const unsigned long now = millis();
   const int home = static_cast<int>(JOINT_CONFIGS[selfTestServoIndex].safeStartupAngle);
   const int plusAngle = clampAngle(selfTestServoIndex, home + selfTestDelta);
@@ -206,7 +233,7 @@ void updateSelfTest() {
 
   switch (selfTestPhase) {
     case 0: // Wait for initial home command
-      if (allAtTarget()) {
+      if (isJointAtTarget(selfTestServoIndex)) {
         selfTestPhase = 1;
         selfTestPhaseStarted = now;
         Serial.printf(
@@ -217,6 +244,9 @@ void updateSelfTest() {
           servoAttached[selfTestServoIndex] ? "yes" : "no",
           emergencyStopped ? "true" : "false"
         );
+      } else if (now - selfTestPhaseStarted >= SELF_TEST_PHASE_TIMEOUT_MS) {
+        Serial.printf("[SELF_TEST_TIMEOUT] servo=%s phase=0\n", JOINT_CONFIGS[selfTestServoIndex].motorId);
+        stopSelfTest("test_timeout");
       }
       break;
 
@@ -224,6 +254,7 @@ void updateSelfTest() {
       if (now - selfTestPhaseStarted >= static_cast<unsigned long>(selfTestDwellMs)) {
         setTarget(selfTestServoIndex, plusAngle);
         selfTestPhase = 2;
+        selfTestPhaseStarted = now;
         Serial.printf(
           "[SELF_TEST] servo=%s GPIO=%d phase=2(move_plus) target=%d attached=%s estop=%s\n",
           JOINT_CONFIGS[selfTestServoIndex].motorId,
@@ -236,9 +267,12 @@ void updateSelfTest() {
       break;
 
     case 2: // Wait for positive movement command to complete
-      if (allAtTarget()) {
+      if (isJointAtTarget(selfTestServoIndex)) {
         selfTestPhase = 3;
         selfTestPhaseStarted = now;
+      } else if (now - selfTestPhaseStarted >= SELF_TEST_PHASE_TIMEOUT_MS) {
+        Serial.printf("[SELF_TEST_TIMEOUT] servo=%s phase=2\n", JOINT_CONFIGS[selfTestServoIndex].motorId);
+        stopSelfTest("test_timeout");
       }
       break;
 
@@ -246,6 +280,7 @@ void updateSelfTest() {
       if (now - selfTestPhaseStarted >= static_cast<unsigned long>(selfTestDwellMs)) {
         setTarget(selfTestServoIndex, minusAngle);
         selfTestPhase = 4;
+        selfTestPhaseStarted = now;
         Serial.printf(
           "[SELF_TEST] servo=%s GPIO=%d phase=4(move_minus) target=%d attached=%s estop=%s\n",
           JOINT_CONFIGS[selfTestServoIndex].motorId,
@@ -258,9 +293,12 @@ void updateSelfTest() {
       break;
 
     case 4: // Wait for negative movement command to complete
-      if (allAtTarget()) {
+      if (isJointAtTarget(selfTestServoIndex)) {
         selfTestPhase = 5;
         selfTestPhaseStarted = now;
+      } else if (now - selfTestPhaseStarted >= SELF_TEST_PHASE_TIMEOUT_MS) {
+        Serial.printf("[SELF_TEST_TIMEOUT] servo=%s phase=4\n", JOINT_CONFIGS[selfTestServoIndex].motorId);
+        stopSelfTest("test_timeout");
       }
       break;
 
@@ -268,6 +306,7 @@ void updateSelfTest() {
       if (now - selfTestPhaseStarted >= static_cast<unsigned long>(selfTestDwellMs)) {
         setTarget(selfTestServoIndex, home);
         selfTestPhase = 6;
+        selfTestPhaseStarted = now;
         Serial.printf(
           "[SELF_TEST] servo=%s GPIO=%d phase=6(return_home) target=%d attached=%s estop=%s\n",
           JOINT_CONFIGS[selfTestServoIndex].motorId,
@@ -280,9 +319,12 @@ void updateSelfTest() {
       break;
 
     case 6: // Wait for return-home command to complete
-      if (allAtTarget()) {
+      if (isJointAtTarget(selfTestServoIndex)) {
         selfTestPhase = 7;
         selfTestPhaseStarted = now;
+      } else if (now - selfTestPhaseStarted >= SELF_TEST_PHASE_TIMEOUT_MS) {
+        Serial.printf("[SELF_TEST_TIMEOUT] servo=%s phase=6\n", JOINT_CONFIGS[selfTestServoIndex].motorId);
+        stopSelfTest("test_timeout");
       }
       break;
 
@@ -300,12 +342,13 @@ void updateSelfTest() {
           lastCommand = "self_test_completed";
           Serial.println("[SELF_TEST] Completed all 4 servo sequences.");
         } else {
-          selfTestState = String("testing_") + JOINT_CONFIGS[selfTestServoIndex].motorId;
+          selfTestState = selfTestStateForJoint(selfTestServoIndex);
           setTarget(
             selfTestServoIndex,
             static_cast<int>(JOINT_CONFIGS[selfTestServoIndex].safeStartupAngle)
           );
           selfTestPhase = 0;
+          selfTestPhaseStarted = now;
           Serial.printf(
             "[SELF_TEST] servo=%s GPIO=%d phase=0(start_home) target=%d attached=%s estop=%s\n",
             JOINT_CONFIGS[selfTestServoIndex].motorId,
@@ -400,7 +443,9 @@ void handleStatus() {
   doc["self_test_completed"] = selfTestCompleted;
   doc["self_test_state"] = selfTestState;
   doc["self_test_current_servo"] =
-      selfTestActive ? JOINT_CONFIGS[selfTestServoIndex].motorId : "";
+      (selfTestActive && selfTestServoIndex >= 0 && selfTestServoIndex < SERVO_COUNT)
+          ? JOINT_CONFIGS[selfTestServoIndex].motorId
+          : "";
   doc["self_test_progress"] = selfTestCompleted
       ? SERVO_COUNT
       : (selfTestActive ? selfTestServoIndex : 0);
@@ -512,10 +557,11 @@ void handleControl() {
     selfTestDwellMs = requestedDwell;
     selfTestServoIndex = 0;
     selfTestPhase = 0;
+    selfTestPhaseStarted = millis();
     selfTestCompleted = false;
     selfTestActive = true;
     motionStep = 2;
-    selfTestState = String("testing_") + JOINT_CONFIGS[0].motorId;
+    selfTestState = selfTestStateForJoint(0);
     lastCommand = "self_test";
     setTarget(0, static_cast<int>(JOINT_CONFIGS[0].safeStartupAngle));
 

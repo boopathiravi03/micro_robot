@@ -1965,7 +1965,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       expect(selfTestPayload, {
         'type': 'self_test',
-        'delta': 5,
+        'delta': 3,
         'dwell_ms': 250,
       });
       expect(find.text('MICRO ROBOT INITIALIZATION'), findsOneWidget);
@@ -1977,8 +1977,19 @@ void main() {
       }
 
       expect(find.text('ROBOT STARTUP COMPLETE'), findsOneWidget);
-      expect(find.text('Startup command sequence completed'), findsOneWidget);
-      expect(find.text('4 channels'), findsOneWidget);
+      expect(
+        find.text(
+          'Startup command sequence completed (no physical position sensor)',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Base:'), findsOneWidget);
+      expect(find.text('Shoulder:'), findsOneWidget);
+      expect(find.text('Elbow:'), findsOneWidget);
+      expect(find.text('Gripper:'), findsOneWidget);
+      expect(find.text('Startup:'), findsOneWidget);
+      expect(find.text('Robot:'), findsOneWidget);
+      expect(find.text('Ready'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('startup_continue_button')));
       await tester.pump();
       expect(continued, isTrue);
@@ -2548,6 +2559,171 @@ void main() {
       expect(ino.contains('if (selfTestServoIndex >= SERVO_COUNT)'), isTrue);
       expect(ino.contains('selfTestCompleted = true;'), isTrue);
       expect(ino.contains('motionActive = false;'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'Startup self-test audit: sequential Base->Shoulder->Elbow->Gripper, single cycle, timeout handling, and firmware per-joint safety',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      int selfTestStarts = 0;
+      int statusPollsAfterComplete = 0;
+      bool completed = false;
+      bool simulateTimeout = false;
+      int pollStep = 0;
+
+      final client = MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/status') {
+          if (completed) {
+            statusPollsAfterComplete++;
+          }
+          pollStep++;
+          String state = 'idle';
+          String currentServo = '';
+          bool active = false;
+          if (!completed && selfTestStarts > 0) {
+            if (simulateTimeout && pollStep >= 3) {
+              state = 'test_timeout';
+              currentServo = 'J2';
+              active = false;
+            } else {
+              active = true;
+              switch (pollStep) {
+                case 2:
+                  state = 'testing_base';
+                  currentServo = 'J1';
+                  break;
+                case 3:
+                  state = 'testing_shoulder';
+                  currentServo = 'J2';
+                  break;
+                case 4:
+                  state = 'testing_elbow';
+                  currentServo = 'J3';
+                  break;
+                case 5:
+                  state = 'testing_gripper';
+                  currentServo = 'G1';
+                  break;
+                default:
+                  active = false;
+                  completed = true;
+                  state = 'completed';
+                  currentServo = '';
+              }
+            }
+          }
+          return http.Response(
+            jsonEncode({
+              'online': true,
+              'device': 'Micro Robot',
+              'ip': '192.168.4.1',
+              'servo_count': 4,
+              'hardware_connected': false,
+              'servo_output_enabled': true,
+              'emergency_stop': false,
+              'motion_active': active,
+              'self_test_active': active,
+              'self_test_completed': completed,
+              'self_test_state': state,
+              'self_test_current_servo': currentServo,
+              'self_test_progress': completed ? 4 : (pollStep - 1).clamp(0, 4),
+            }),
+            200,
+          );
+        }
+        final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+        if (decoded['type'] == 'self_test') {
+          selfTestStarts++;
+        }
+        return http.Response(
+          jsonEncode({'ok': true, 'accepted': true, 'executed': true}),
+          200,
+        );
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: client);
+      final present = PresentService();
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
+          ],
+          child: const MaterialApp(home: StartupSelfTestScreen()),
+        ),
+      );
+
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('J1 Base – Testing'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(find.text('BASE TEST COMPLETED'), findsOneWidget);
+      expect(find.textContaining('J2 Shoulder – Testing'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(find.text('SHOULDER TEST COMPLETED'), findsOneWidget);
+      expect(find.textContaining('J3 Elbow – Testing'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(find.text('ELBOW TEST COMPLETED'), findsOneWidget);
+      expect(find.textContaining('G1 Gripper – Testing'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(find.text('ROBOT STARTUP COMPLETE'), findsOneWidget);
+      expect(selfTestStarts, 1);
+
+      // Polling must stop after completion and rebuilds must not restart self-test
+      final pollsAtDone = statusPollsAfterComplete;
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(statusPollsAfterComplete, pollsAtDone);
+      expect(selfTestStarts, 1);
+
+      // Self-test timeout reports which motor failed and stops polling
+      selfTestStarts = 0;
+      completed = false;
+      simulateTimeout = true;
+      pollStep = 0;
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
+          ],
+          child: const MaterialApp(
+            home: StartupSelfTestScreen(key: ValueKey('timeout_test')),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 320));
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(
+        find.textContaining('J2 Shoulder failed: test_timeout'),
+        findsOneWidget,
+      );
+
+      // Firmware source checks for per-joint check, timeout, state names, and idle write guard
+      final ino = File(
+        'firmware/micro_robot_esp32/micro_robot_esp32.ino',
+      ).readAsStringSync();
+      final config = File(
+        'firmware/micro_robot_esp32/config.h',
+      ).readAsStringSync();
+
+      expect(config.contains('DEFAULT_SELF_TEST_DELTA    = 3'), isTrue);
+      expect(ino.contains('bool isJointAtTarget(int index)'), isTrue);
+      expect(ino.contains('SELF_TEST_PHASE_TIMEOUT_MS = 5000'), isTrue);
+      expect(ino.contains('"testing_base"'), isTrue);
+      expect(ino.contains('"testing_shoulder"'), isTrue);
+      expect(ino.contains('"testing_elbow"'), isTrue);
+      expect(ino.contains('"testing_gripper"'), isTrue);
+      expect(ino.contains('if (jointMoved && servoAttached[i])'), isTrue);
     },
   );
 }

@@ -44,7 +44,7 @@ static const int MAX_SPEED_PERCENT  = 100;
 static const int DEFAULT_SPEED_PCT  = 50;
 
 // Default Self-Test Parameters (clamped to each joint's min/max limits)
-static const int DEFAULT_SELF_TEST_DELTA    = 5;
+static const int DEFAULT_SELF_TEST_DELTA    = 3;
 static const int DEFAULT_SELF_TEST_DWELL_MS = 250;
 
 // Gripper commanded target angles (within 70-115 safe mechanical limits)
