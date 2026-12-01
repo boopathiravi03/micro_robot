@@ -47,13 +47,11 @@ class RobotProvider extends ChangeNotifier {
       !_emergencyStopped &&
       (_mode == RobotMode.preset || _mode == RobotMode.demo);
 
-  /// Hardware movement is blocked in Demo Mode, during Emergency Stop,
-  /// or when 3DOF actuator calibration is incomplete.
-  bool get canSendHardwareCommands =>
-      !_emergencyStopped && !isDemoMode && isFullyCalibrated;
+  /// Hardware movement is blocked in Demo Mode or during Emergency Stop.
+  bool get canSendHardwareCommands => !_emergencyStopped && !isDemoMode;
 
   bool canSendJointHardwareCommand(String jointKey) =>
-      !_emergencyStopped && !isDemoMode && isJointCalibrated(jointKey);
+      !_emergencyStopped && !isDemoMode;
 
   Future<void> setMode(RobotMode newMode) async {
     if (_mode == newMode) return;
@@ -104,13 +102,13 @@ class RobotProvider extends ChangeNotifier {
     RobotPreset(
       id: 'pick',
       name: 'Pick Position',
-      angles: {'Base': 90, 'Shoulder': 110, 'Elbow': 60, 'Gripper': 45},
+      angles: {'Base': 90, 'Shoulder': 110, 'Elbow': 60, 'Gripper': 70},
       gripperState: GripperIntent.close,
     ),
     RobotPreset(
       id: 'reach',
       name: 'Reach Position',
-      angles: {'Base': 90, 'Shoulder': 60, 'Elbow': 45, 'Gripper': 90},
+      angles: {'Base': 90, 'Shoulder': 60, 'Elbow': 55, 'Gripper': 90},
       gripperState: GripperIntent.open,
     ),
   ];

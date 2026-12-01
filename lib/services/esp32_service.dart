@@ -17,6 +17,11 @@ class ServoChannelStatus {
   final String name;
   final String model;
   final int gpio;
+  final int minAngle;
+  final int maxAngle;
+  final int currentAngle;
+  final int targetAngle;
+  final bool attached;
   final bool configured;
   final bool outputEnabled;
   final bool verified;
@@ -27,19 +32,42 @@ class ServoChannelStatus {
     required this.name,
     required this.model,
     required this.gpio,
+    this.minAngle = 0,
+    this.maxAngle = 180,
+    this.currentAngle = 90,
+    this.targetAngle = 90,
+    this.attached = false,
     required this.configured,
     required this.outputEnabled,
     required this.verified,
     this.lastTestedMs,
   });
 
+  static String _defaultNameForId(String id) {
+    return switch (id.toUpperCase()) {
+      'J1' => 'Base',
+      'J2' => 'Shoulder',
+      'J3' => 'Elbow',
+      'G1' => 'Gripper',
+      _ => id,
+    };
+  }
+
   factory ServoChannelStatus.fromJson(Map<String, dynamic> json) {
+    final id = (json['id'] as String? ?? '').trim();
+    final rawName = (json['name'] as String? ?? '').trim();
+    final gpio = (json['gpio'] as num?)?.toInt() ?? -1;
     return ServoChannelStatus(
-      id: (json['id'] as String? ?? '').trim(),
-      name: (json['name'] as String? ?? '').trim(),
+      id: id,
+      name: rawName.isNotEmpty ? rawName : _defaultNameForId(id),
       model: (json['model'] as String? ?? 'SG90').trim(),
-      gpio: (json['gpio'] as num?)?.toInt() ?? -1,
-      configured: json['configured'] as bool? ?? false,
+      gpio: gpio,
+      minAngle: (json['min_angle'] as num?)?.toInt() ?? 0,
+      maxAngle: (json['max_angle'] as num?)?.toInt() ?? 180,
+      currentAngle: (json['current_angle'] as num?)?.toInt() ?? 90,
+      targetAngle: (json['target_angle'] as num?)?.toInt() ?? 90,
+      attached: json['attached'] as bool? ?? false,
+      configured: json['configured'] as bool? ?? (gpio >= 0),
       outputEnabled: json['output_enabled'] as bool? ?? false,
       verified: json['verified'] as bool? ?? false,
       lastTestedMs: (json['last_tested_ms'] as num?)?.toInt(),
@@ -67,6 +95,7 @@ class Esp32Status {
   final String selfTestState;
   final String selfTestCurrentServo;
   final int selfTestProgress;
+  final String lastCommand;
   final List<ServoChannelStatus> servoChannels;
   final Map<String, double> angles;
   final Map<String, double> targets;
@@ -91,12 +120,23 @@ class Esp32Status {
     this.selfTestState = 'idle',
     this.selfTestCurrentServo = '',
     this.selfTestProgress = 0,
+    this.lastCommand = 'none',
     this.servoChannels = const [],
     this.angles = const {},
     this.targets = const {},
   });
 
-  static Map<String, double> _parseDoubleMap(dynamic raw) {
+  static Map<String, double> _parseAngleMap(dynamic raw) {
+    if (raw is List) {
+      const keys = ['Base', 'Shoulder', 'Elbow', 'Gripper'];
+      final out = <String, double>{};
+      for (int i = 0; i < raw.length && i < keys.length; i++) {
+        if (raw[i] is num) {
+          out[keys[i]] = (raw[i] as num).toDouble();
+        }
+      }
+      return Map.unmodifiable(out);
+    }
     if (raw is! Map) return const {};
     final out = <String, double>{};
     for (final entry in raw.entries) {
@@ -195,6 +235,9 @@ class Esp32Status {
     final selfTestProgress = json['self_test_progress'] is num
         ? (json['self_test_progress'] as num).toInt()
         : 0;
+    final lastCommand = json['last_command'] is String
+        ? (json['last_command'] as String).trim()
+        : 'none';
     final channels = _parseChannels(json['servo_channels']);
     final verifiedCountRaw = json['verified_servo_count'];
     final verifiedCount = verifiedCountRaw is num
@@ -221,9 +264,10 @@ class Esp32Status {
       selfTestState: selfTestState,
       selfTestCurrentServo: selfTestCurrentServo,
       selfTestProgress: selfTestProgress,
+      lastCommand: lastCommand,
       servoChannels: channels,
-      angles: _parseDoubleMap(json['angles']),
-      targets: _parseDoubleMap(json['targets']),
+      angles: _parseAngleMap(json['angles']),
+      targets: _parseAngleMap(json['targets']),
     );
   }
 }
@@ -334,6 +378,9 @@ class Esp32Service extends ChangeNotifier {
           .get(Uri.parse('$baseUrl/status'))
           .timeout(timeout);
       lastRawStatusBody = response.body;
+      debugPrint(
+        '[Esp32Service] GET $baseUrl/status (${response.statusCode}): ${response.body}',
+      );
 
       if (response.statusCode != 200) {
         connected = false;
@@ -382,7 +429,10 @@ class Esp32Service extends ChangeNotifier {
       errorMessage = 'HTTP communication error with ESP32.';
       notifyListeners();
       return false;
-    } on FormatException catch (e) {
+    } on FormatException catch (e, st) {
+      debugPrint(
+        '[Esp32Service] FormatException parsing /status: $e\nRaw: $lastRawStatusBody\n$st',
+      );
       connected = false;
       final preview = (lastRawStatusBody ?? '').trim();
       final snippet = preview.length > 120
@@ -392,7 +442,10 @@ class Esp32Service extends ChangeNotifier {
           'Malformed status response from ESP32 (${e.message})${snippet.isNotEmpty ? ": $snippet" : "."}';
       notifyListeners();
       return false;
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint(
+        '[Esp32Service] Unexpected /status error: $e\nRaw: $lastRawStatusBody\n$st',
+      );
       connected = false;
       errorMessage = 'Unable to connect. Check the IP address and ESP32.';
       notifyListeners();

@@ -85,8 +85,7 @@ class _JoystickScreenState extends State<JoystickScreen>
     if (esp32.selfTestActive) return false;
     if (context.read<PresentService>().isExecuting) return false;
     if (robot.isDemoMode) return true;
-    if (!esp32.connected) return false;
-    return requiredJoints.every(robot.isJointCalibrated);
+    return esp32.connected;
   }
 
   String _disabledReason(
@@ -109,12 +108,6 @@ class _JoystickScreenState extends State<JoystickScreen>
     }
     if (!robot.isDemoMode && !esp32.connected) {
       return 'Connect ESP32 in Settings to enable hardware movement (or switch to Demo Mode).';
-    }
-    final uncalibrated = requiredJoints.where(
-      (j) => !robot.isJointCalibrated(j),
-    );
-    if (!robot.isDemoMode && uncalibrated.isNotEmpty) {
-      return 'Calibration required for $targetLabel before hardware movement. Configure in Diagnostics.';
     }
     return '$targetLabel unavailable.';
   }
@@ -143,10 +136,7 @@ class _JoystickScreenState extends State<JoystickScreen>
         present.isExecuting) {
       return;
     }
-    if (!robot.isDemoMode &&
-        (!esp32.connected ||
-            !robot.isJointCalibrated('Base') ||
-            !robot.isJointCalibrated('Shoulder'))) {
+    if (!robot.isDemoMode && !esp32.connected) {
       return;
     }
 
@@ -223,12 +213,6 @@ class _JoystickScreenState extends State<JoystickScreen>
     }
 
     if (!esp32.connected) {
-      _stopElbowHold();
-      _showDisabledReason(context, robot, esp32, 'J3 ELBOW', ['Elbow']);
-      return;
-    }
-
-    if (!robot.isJointCalibrated('Elbow')) {
       _stopElbowHold();
       _showDisabledReason(context, robot, esp32, 'J3 ELBOW', ['Elbow']);
       return;
@@ -562,16 +546,6 @@ class _JoystickScreenState extends State<JoystickScreen>
                           : Icons.tune,
                       label: modeLabel,
                       color: modeColor,
-                    ),
-                    const SizedBox(width: 12),
-                    _statusPill(
-                      icon: robot.isFullyCalibrated
-                          ? Icons.verified
-                          : Icons.build_circle_outlined,
-                      label: '${robot.calibratedJointCount}/4 CAL',
-                      color: robot.isFullyCalibrated
-                          ? Colors.greenAccent
-                          : Colors.orange,
                     ),
                   ],
                 ),
@@ -1080,12 +1054,11 @@ class _JoystickScreenState extends State<JoystickScreen>
                                         ),
                                       ),
                                     )
-                                  else if (robot.isManualMode &&
-                                      !esp32.connected)
+                                  else if (esp32.selfTestActive)
                                     const Padding(
                                       padding: EdgeInsets.only(top: 4),
                                       child: Text(
-                                        'OFFLINE · CONNECT ESP32 IN SETTINGS',
+                                        'STARTUP SELF-TEST RUNNING · LOCKED',
                                         textAlign: TextAlign.center,
                                         style: TextStyle(
                                           color: Colors.orange,
@@ -1095,11 +1068,11 @@ class _JoystickScreenState extends State<JoystickScreen>
                                       ),
                                     )
                                   else if (robot.isManualMode &&
-                                      !robot.isFullyCalibrated)
+                                      !esp32.connected)
                                     const Padding(
                                       padding: EdgeInsets.only(top: 4),
                                       child: Text(
-                                        'CALIBRATE ACTUATORS IN DIAGNOSTICS',
+                                        'OFFLINE · CONNECT ESP32 IN SETTINGS',
                                         textAlign: TextAlign.center,
                                         style: TextStyle(
                                           color: Colors.orange,

@@ -382,8 +382,8 @@ void main() {
 
       robot1.updateAngle('Base', 250);
       robot1.updateAngle('Shoulder', -20);
-      expect(robot1.angles['Base'], 180);
-      expect(robot1.angles['Shoulder'], 0);
+      expect(robot1.angles['Base'], 145);
+      expect(robot1.angles['Shoulder'], 55);
 
       expect(await robot1.saveCustomPreset('  Test Pose  '), true);
       expect(robot1.customPresets.length, 1);
@@ -408,7 +408,7 @@ void main() {
       final robot2 = RobotProvider();
       await Future<void>.delayed(Duration.zero);
       expect(robot2.customPresets.length, 1);
-      expect(robot2.customPresets.first.angles['Base'], 180);
+      expect(robot2.customPresets.first.angles['Base'], 145);
 
       await robot2.deleteCustomPreset(robot2.customPresets.first.id);
       expect(robot2.customPresets, isEmpty);
@@ -562,22 +562,18 @@ void main() {
       expect(find.byKey(const ValueKey('gripper_visual_open')), findsOneWidget);
       expect(sentPayloads, isEmpty);
 
-      // Manual Mode without calibration: blocks hardware commands
+      // Manual Mode works at 0/4 calibration when ESP32 is connected and E-Stop is inactive
       await robot.setMode(RobotMode.manual);
       await tester.pump();
       await tester.tap(gripperToggle);
-      await tester.pump();
-      expect(sentPayloads, isEmpty);
-      expect(find.textContaining('Calibration required'), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(sentPayloads.length, 1);
+      expect(sentPayloads.first['type'], 'gripper');
+      sentPayloads.clear();
 
-      // Uncalibrated J3 blocks physical Elbow movement
+      // Configure custom limits for all 4 actuators
       final extendBtn = find.byKey(const ValueKey('elbow_extend_button'));
       final bendBtn = find.byKey(const ValueKey('elbow_bend_button'));
-      await tester.tap(extendBtn);
-      await tester.pump();
-      expect(sentPayloads, isEmpty);
-
-      // Calibrate all 4 actuators
       for (final key in ['Base', 'Shoulder', 'Elbow', 'Gripper']) {
         await robot.saveJointCalibration(
           key,
@@ -588,18 +584,18 @@ void main() {
       }
       await tester.pump();
 
-      // Gripper OPEN -> CLOSE -> OPEN toggle sends G1 CLOSE then G1 OPEN
+      // Gripper CLOSE -> OPEN -> CLOSE toggle sends G1 OPEN then G1 CLOSE
       await tester.tap(gripperToggle);
       await tester.pumpAndSettle();
       expect(sentPayloads.last['type'], 'gripper');
       expect(sentPayloads.last['actuator'], 'G1');
-      expect(sentPayloads.last['action'], 'CLOSE');
-      expect(find.text('CLOSED'), findsOneWidget);
+      expect(sentPayloads.last['action'], 'OPEN');
+      expect(find.text('OPEN'), findsOneWidget);
 
       await tester.tap(gripperToggle);
       await tester.pumpAndSettle();
-      expect(sentPayloads.last['action'], 'OPEN');
-      expect(find.text('OPEN'), findsOneWidget);
+      expect(sentPayloads.last['action'], 'CLOSE');
+      expect(find.text('CLOSED'), findsOneWidget);
 
       // Diagonal joystick movement (J1 Base & J2 Shoulder) + neutral on release
       final joystickFinder = find.byKey(const ValueKey('joystick_primary'));
@@ -1981,7 +1977,7 @@ void main() {
       }
 
       expect(find.text('ROBOT STARTUP COMPLETE'), findsOneWidget);
-      expect(find.text('Command sequence completed'), findsOneWidget);
+      expect(find.text('Startup command sequence completed'), findsOneWidget);
       expect(find.text('4 channels'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('startup_continue_button')));
       await tester.pump();
@@ -2070,12 +2066,52 @@ void main() {
               'self_test_state': 'idle',
               'self_test_current_servo': '',
               'self_test_progress': 0,
+              'last_command': 'none',
+              'angles': [90, 90, 90, 90],
+              'targets': [90, 90, 90, 90],
               'servo_channels': [
-                {'id': 'J1', 'name': 'Base', 'model': 'SG90', 'gpio': 13},
-                {'id': 'J2', 'name': 'Shoulder', 'model': 'SG90', 'gpio': 14},
-                {'id': 'J3', 'name': 'Elbow', 'model': 'SG90', 'gpio': 25},
-                {'id': 'G1', 'name': 'Gripper', 'model': 'SG90', 'gpio': 26},
+                {
+                  'id': 'J1',
+                  'gpio': 13,
+                  'min_angle': 35,
+                  'max_angle': 145,
+                  'current_angle': 90,
+                  'target_angle': 90,
+                  'attached': false,
+                  'verified': false,
+                },
+                {
+                  'id': 'J2',
+                  'gpio': 14,
+                  'min_angle': 55,
+                  'max_angle': 125,
+                  'current_angle': 90,
+                  'target_angle': 90,
+                  'attached': false,
+                  'verified': false,
+                },
+                {
+                  'id': 'J3',
+                  'gpio': 25,
+                  'min_angle': 55,
+                  'max_angle': 125,
+                  'current_angle': 90,
+                  'target_angle': 90,
+                  'attached': false,
+                  'verified': false,
+                },
+                {
+                  'id': 'G1',
+                  'gpio': 26,
+                  'min_angle': 70,
+                  'max_angle': 115,
+                  'current_angle': 90,
+                  'target_angle': 90,
+                  'attached': false,
+                  'verified': false,
+                },
               ],
+              'verified_servo_count': 0,
             }),
             200,
           );
@@ -2092,8 +2128,16 @@ void main() {
       expect(esp32.lastStatus?.device, 'Micro Robot');
       expect(esp32.lastStatus?.online, isTrue);
       expect(esp32.lastStatus?.outputEnabled, isTrue);
+      expect(esp32.lastStatus?.hardwareConnected, isFalse);
       expect(esp32.lastStatus?.ssid, 'MicroRobot');
+      expect(esp32.lastStatus?.lastCommand, 'none');
+      expect(esp32.lastStatus?.angles['Base'], 90.0);
+      expect(esp32.lastStatus?.targets['Gripper'], 90.0);
       expect(esp32.lastStatus?.servoChannels.length, 4);
+      expect(esp32.lastStatus?.servoChannels[0].name, 'Base');
+      expect(esp32.lastStatus?.servoChannels[0].minAngle, 35);
+      expect(esp32.lastStatus?.servoChannels[0].maxAngle, 145);
+      expect(esp32.lastStatus?.servoChannels[0].attached, isFalse);
 
       // Settings shows Connected
       await tester.pumpWidget(
@@ -2135,6 +2179,118 @@ void main() {
       sendMalformed = true;
       expect(await esp32.connect(), isFalse);
       expect(esp32.errorMessage, contains('DEBUG: boot ok'));
+    },
+  );
+
+  testWidgets(
+    'Manual joystick, elbow, and gripper work at 0/4 calibration when connected, block during self-test/disconnect/E-Stop, and hide 0/4 CAL badge',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      bool selfTestActive = false;
+      final sentPayloads = <Map<String, dynamic>>[];
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          return http.Response(
+            jsonEncode({
+              'online': true,
+              'device': 'Micro Robot',
+              'ip': '192.168.4.1',
+              'servo_count': 4,
+              'hardware_connected': false,
+              'servo_output_enabled': true,
+              'emergency_stop': false,
+              'self_test_active': selfTestActive,
+              'self_test_completed': false,
+              'self_test_state': selfTestActive ? 'running' : 'idle',
+              'self_test_current_servo': selfTestActive ? 'J1' : '',
+              'self_test_progress': selfTestActive ? 25 : 0,
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/control') {
+          sentPayloads.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'accepted': true,
+              'executed': true,
+              'message': 'Command accepted.',
+            }),
+            200,
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: mockClient);
+      await esp32.connect();
+      await robot.setMode(RobotMode.manual);
+      expect(robot.calibratedJointCount, 0);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: JoystickScreen(onExit: () {})),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 0/4 CAL badge & redundant calibration warning are removed
+      expect(find.text('0/4 CAL'), findsNothing);
+      expect(find.text('CALIBRATE ACTUATORS IN DIAGNOSTICS'), findsNothing);
+      expect(find.text('TAP TO CLOSE'), findsOneWidget);
+
+      // 1. Manual joystick & neutral release + gripper work at 0/4 calibration
+      final joystickFinder = find.byKey(const ValueKey('joystick_primary'));
+      final g = await tester.startGesture(
+        tester.getCenter(joystickFinder) + const Offset(25, -15),
+      );
+      await tester.pump();
+      await g.up();
+      await tester.pumpAndSettle();
+      expect(sentPayloads.any((p) => p['type'] == 'joystick'), isTrue);
+      expect(sentPayloads.last['x'], 0.0); // Neutral command sent on release
+
+      sentPayloads.clear();
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
+      await tester.pumpAndSettle();
+      expect(sentPayloads.length, 1);
+      expect(sentPayloads.first['type'], 'gripper');
+
+      // 2. Blocked during startup self-test
+      selfTestActive = true;
+      await esp32.pollStatus();
+      await tester.pumpAndSettle();
+      expect(find.text('STARTUP SELF-TEST RUNNING · LOCKED'), findsOneWidget);
+      sentPayloads.clear();
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
+      await tester.pumpAndSettle();
+      expect(sentPayloads, isEmpty);
+
+      // 3. Blocked when disconnected
+      selfTestActive = false;
+      esp32.disconnect();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
+      await tester.pumpAndSettle();
+      expect(sentPayloads, isEmpty);
+
+      // 4. Blocked during Emergency Stop
+      await esp32.connect();
+      robot.activateEmergencyStop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
+      await tester.pumpAndSettle();
+      expect(sentPayloads, isEmpty);
     },
   );
 }

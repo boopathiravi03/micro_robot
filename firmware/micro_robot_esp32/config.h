@@ -6,22 +6,18 @@
 // Micro Robot 3DOF – ESP32-WROOM Firmware Configuration
 //
 // ACTUAL HARDWARE CONFIGURATION:
-// - J1 Base     : SG90 on GPIO 13
-// - J2 Shoulder : SG90 on GPIO 14
-// - J3 Elbow    : SG90 on GPIO 25
-// - G1 Gripper  : SG90 on GPIO 26
+// - J1 Base     : SG90 on GPIO 13 (safe limits 35-145 deg)
+// - J2 Shoulder : SG90 on GPIO 14 (safe limits 55-125 deg)
+// - J3 Elbow    : SG90 on GPIO 25 (safe limits 55-125 deg)
+// - G1 Gripper  : SG90 on GPIO 26 (safe limits 70-115 deg)
 //
 // POWER & SAFETY NOTICE:
-// - A single SG90 may work briefly during a low-load test, but four SG90
-//   motors must NOT be powered through the ESP32 3.3V output or assumed USB
-//   capacity. Use an external regulated 5V servo supply (>= 2A-3A) with a
-//   common GND and a physical power cutoff switch.
-// - Keep SERVO_OUTPUT_ENABLED false until power wiring is verified.
-// - SG90 has only 3 wires (Signal, VCC, GND) and provides NO electrical
-//   connection feedback; hardware_connected remains false unless external
-//   sensing hardware is added.
+// - Power 4 x SG90 servos from an external regulated 5V supply (>= 2A-3A)
+//   with common GND to the ESP32 and a physical power cutoff switch.
+// - SG90 has 3 wires (Signal, VCC, GND) and provides NO position feedback;
+//   hardware_connected remains false because no position sensor exists.
 // ============================================================================
-#define SERVO_OUTPUT_ENABLED false
+#define ENABLE_SERVO_OUTPUT true
 
 // Wi-Fi Access Point Configuration
 static const char* AP_SSID = "MicroRobot";
@@ -47,15 +43,13 @@ static const int MIN_SPEED_PERCENT  = 10;
 static const int MAX_SPEED_PERCENT  = 100;
 static const int DEFAULT_SPEED_PCT  = 50;
 
-// Conservative SG90 individual test sweep angles (never assume 0-180 is safe)
-static const int TEST_CENTER_ANGLE = 90;
-static const int TEST_MIN_ANGLE    = 80;
-static const int TEST_MAX_ANGLE    = 100;
-static const int TEST_STEP_DELAY_MS = 250;
+// Default Self-Test Parameters (clamped to each joint's min/max limits)
+static const int DEFAULT_SELF_TEST_DELTA    = 5;
+static const int DEFAULT_SELF_TEST_DWELL_MS = 250;
 
-// Gripper commanded target angles (confirm against physical G1 linkage)
-static const float GRIPPER_OPEN_ANGLE  = 120.0f;
-static const float GRIPPER_CLOSE_ANGLE = 45.0f;
+// Gripper commanded target angles (within 70-115 safe mechanical limits)
+static const float GRIPPER_OPEN_ANGLE  = 115.0f;
+static const float GRIPPER_CLOSE_ANGLE = 70.0f;
 
 static const int SERVO_COUNT = 4;
 
@@ -71,8 +65,8 @@ struct JointConfig {
 };
 
 static const JointConfig JOINT_CONFIGS[SERVO_COUNT] = {
-  {"J1", "Base",     "SG90", PIN_J1_BASE,     0.0f, 180.0f, 90.0f, false},
-  {"J2", "Shoulder", "SG90", PIN_J2_SHOULDER, 0.0f, 180.0f, 90.0f, false},
-  {"J3", "Elbow",    "SG90", PIN_J3_ELBOW,    0.0f, 180.0f, 90.0f, false},
-  {"G1", "Gripper",  "SG90", PIN_G1_GRIPPER,  0.0f, 180.0f, 90.0f, false},
+  {"J1", "Base",     "SG90", PIN_J1_BASE,     35.0f, 145.0f, 90.0f, false},
+  {"J2", "Shoulder", "SG90", PIN_J2_SHOULDER, 55.0f, 125.0f, 90.0f, false},
+  {"J3", "Elbow",    "SG90", PIN_J3_ELBOW,    55.0f, 125.0f, 90.0f, false},
+  {"G1", "Gripper",  "SG90", PIN_G1_GRIPPER,  70.0f, 115.0f, 90.0f, false},
 };

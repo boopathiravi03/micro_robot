@@ -234,12 +234,12 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
       return;
     }
 
-    if (status.selfTestCompleted || stateNorm == 'completed') {
+    if (status.selfTestCompleted) {
       _stopPolling();
       setState(() {
         _phase = _StartupPhase.completed;
         _highestServoIndex = _servos.length;
-        _statusMessage = 'Command sequence completed.';
+        _statusMessage = 'Startup command sequence completed.';
       });
       return;
     }
@@ -477,7 +477,7 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
         ),
         const SizedBox(height: 8),
         const Text(
-          'Command sequence completed',
+          'Startup command sequence completed',
           textAlign: TextAlign.center,
           style: TextStyle(color: _blue, fontSize: 13),
         ),

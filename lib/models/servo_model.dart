@@ -1,14 +1,16 @@
 enum RobotJoint {
-  base('J1', 'Base', 'BASE', 'SG90', 13),
-  shoulder('J2', 'Shoulder', 'SHOULDER', 'SG90', 14),
-  elbow('J3', 'Elbow', 'ELBOW', 'SG90', 25),
-  gripper('G1', 'Gripper', 'GRIPPER', 'SG90', 26);
+  base('J1', 'Base', 'BASE', 'SG90', 13, 35.0, 145.0),
+  shoulder('J2', 'Shoulder', 'SHOULDER', 'SG90', 14, 55.0, 125.0),
+  elbow('J3', 'Elbow', 'ELBOW', 'SG90', 25, 55.0, 125.0),
+  gripper('G1', 'Gripper', 'GRIPPER', 'SG90', 26, 70.0, 115.0);
 
   final String motorId;
   final String key;
   final String label;
   final String servoType;
   final int defaultGpio;
+  final double defaultMinLimit;
+  final double defaultMaxLimit;
 
   const RobotJoint(
     this.motorId,
@@ -16,6 +18,8 @@ enum RobotJoint {
     this.label,
     this.servoType,
     this.defaultGpio,
+    this.defaultMinLimit,
+    this.defaultMaxLimit,
   );
 }
 
@@ -111,6 +115,8 @@ class Robot3DofConfig {
           jointKey: joint.key,
           label: joint.label,
           servoType: joint.servoType,
+          minLimit: joint.defaultMinLimit,
+          maxLimit: joint.defaultMaxLimit,
         ),
     };
   }

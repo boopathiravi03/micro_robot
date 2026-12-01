@@ -195,19 +195,6 @@ class PresetsScreen extends StatelessWidget {
       return;
     }
 
-    if (!robot.isFullyCalibrated) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(
-              'Complete 4/4 actuator calibration first (${robot.calibratedJointCount}/4).',
-            ),
-          ),
-        );
-      return;
-    }
-
     const jointOrder = ['Base', 'Shoulder', 'Elbow'];
     for (final jointKey in jointOrder) {
       final angle = preset.angles[jointKey];

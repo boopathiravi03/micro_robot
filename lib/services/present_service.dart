@@ -204,8 +204,8 @@ class PresentService extends ChangeNotifier {
       if (!esp32.connected) {
         return 'ESP32 is not connected. Connect in Settings before executing.';
       }
-      if (!robot.isFullyCalibrated) {
-        return 'Calibration required (${robot.calibratedJointCount}/4 verified) before physical execution.';
+      if (esp32.selfTestActive) {
+        return 'Wait for startup self-test to finish before starting PRESENT.';
       }
     }
 
