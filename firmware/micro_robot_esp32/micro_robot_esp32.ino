@@ -53,6 +53,10 @@ unsigned long lastMotionUpdate = 0;
 unsigned long lastCommandTime = 0;
 int motionStep = 2; // degrees per 20 ms tick; speed commands adjust this.
 
+bool joystickActive = false;
+unsigned long lastJoystickCommandTime = 0;
+static const unsigned long JOYSTICK_TIMEOUT_MS = 400;
+
 String lastCommand = "none";
 String lastError = "";
 
@@ -165,6 +169,30 @@ void updateMotion() {
   motionActive = moving;
 }
 
+void holdJoystickAtCurrentPosition() {
+  targetAngle[0] = currentAngle[0];
+  targetAngle[1] = currentAngle[1];
+  joystickActive = false;
+  motionActive = !allAtTarget();
+}
+
+void updateJoystickTimeout() {
+  if (!joystickActive || emergencyStopped || selfTestActive || !ENABLE_SERVO_OUTPUT) return;
+
+  if (millis() - lastJoystickCommandTime >= JOYSTICK_TIMEOUT_MS) {
+    holdJoystickAtCurrentPosition();
+    Serial.printf(
+      "[JOYSTICK_TIMEOUT] J1(GPIO %d)=%d(att=%s) J2(GPIO %d)=%d(att=%s) holding current position\n",
+      JOINT_CONFIGS[0].gpioPin,
+      currentAngle[0],
+      servoAttached[0] ? "yes" : "no",
+      JOINT_CONFIGS[1].gpioPin,
+      currentAngle[1],
+      servoAttached[1] ? "yes" : "no"
+    );
+  }
+}
+
 // Advances the startup self-test without blocking HTTP handling.
 // Each servo moves: home -> home+delta -> home-delta -> home.
 // Only one servo is commanded during each test.
@@ -264,6 +292,10 @@ void updateSelfTest() {
         if (selfTestServoIndex >= SERVO_COUNT) {
           selfTestActive = false;
           selfTestCompleted = true;
+          motionActive = false;
+          for (int i = 0; i < SERVO_COUNT; i++) {
+            targetAngle[i] = currentAngle[i];
+          }
           selfTestState = "completed";
           lastCommand = "self_test_completed";
           Serial.println("[SELF_TEST] Completed all 4 servo sequences.");
@@ -418,6 +450,7 @@ void handleControl() {
   if (type == "emergency_stop" || type == "estop") {
     emergencyStopped = true;
     preferences.putBool("estop", true);
+    joystickActive = false;
     stopSelfTest("aborted_emergency_stop");
     motionActive = false;
     for (int i = 0; i < SERVO_COUNT; i++) {
@@ -433,6 +466,7 @@ void handleControl() {
   if (type == "reset" || type == "resume") {
     emergencyStopped = false;
     preferences.putBool("estop", false);
+    joystickActive = false;
     motionActive = false;
     for (int i = 0; i < SERVO_COUNT; i++) {
       targetAngle[i] = currentAngle[i];
@@ -473,12 +507,14 @@ void handleControl() {
       return;
     }
 
+    joystickActive = false;
     selfTestDelta = requestedDelta;
     selfTestDwellMs = requestedDwell;
     selfTestServoIndex = 0;
     selfTestPhase = 0;
     selfTestCompleted = false;
     selfTestActive = true;
+    motionStep = 2;
     selfTestState = String("testing_") + JOINT_CONFIGS[0].motorId;
     lastCommand = "self_test";
     setTarget(0, static_cast<int>(JOINT_CONFIGS[0].safeStartupAngle));
@@ -543,6 +579,7 @@ void handleControl() {
       return;
     }
 
+    joystickActive = false;
     motionStep = map(speed, 1, 100, 1, 5);
     setTarget(index, angle);
     lastCommand = String("servo:") + JOINT_CONFIGS[index].motorId;
@@ -591,6 +628,7 @@ void handleControl() {
     }
 
     int angle = open ? 110 : 75;
+    joystickActive = false;
     setTarget(3, angle);
     lastCommand = open ? "gripper:open" : "gripper:close";
     lastCommandTime = millis();
@@ -648,6 +686,30 @@ void handleControl() {
       return;
     }
 
+    if (fabs(rawX) < 5.0f && fabs(rawY) < 5.0f) {
+      holdJoystickAtCurrentPosition();
+      attachServo(0);
+      attachServo(1);
+      lastCommand = "joystick:neutral";
+      lastCommandTime = millis();
+
+      Serial.printf(
+        "[JOYSTICK_NEUTRAL] J1(GPIO %d)=%d(att=%s) J2(GPIO %d)=%d(att=%s) estop=%s\n",
+        JOINT_CONFIGS[0].gpioPin,
+        targetAngle[0],
+        servoAttached[0] ? "yes" : "no",
+        JOINT_CONFIGS[1].gpioPin,
+        targetAngle[1],
+        servoAttached[1] ? "yes" : "no",
+        emergencyStopped ? "true" : "false"
+      );
+
+      sendResult(200, true, "Joystick neutral: holding current position", true, ENABLE_SERVO_OUTPUT);
+      return;
+    }
+
+    joystickActive = true;
+    lastJoystickCommandTime = millis();
     motionStep = map(speed, 1, 100, 1, 5);
 
     int base = static_cast<int>(JOINT_CONFIGS[0].safeStartupAngle) + map(x, -100, 100, -55, 55);
@@ -698,6 +760,7 @@ void handleControl() {
       return;
     }
 
+    joystickActive = false;
     motionStep = map(speed, 1, 100, 1, 5);
     setAllTargets(parsed);
     lastCommand = "preset";
@@ -717,6 +780,7 @@ void handleControl() {
   }
 
   if (type == "home") {
+    joystickActive = false;
     int home[SERVO_COUNT];
     for (int i = 0; i < SERVO_COUNT; i++) {
       home[i] = static_cast<int>(JOINT_CONFIGS[i].safeStartupAngle);
@@ -781,6 +845,7 @@ void setup() {
 
 void loop() {
   server.handleClient();
+  updateJoystickTimeout();
   updateMotion();
   updateSelfTest();
   delay(1);

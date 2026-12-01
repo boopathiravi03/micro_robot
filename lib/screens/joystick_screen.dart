@@ -27,6 +27,9 @@ class JoystickScreen extends StatefulWidget {
 class _JoystickScreenState extends State<JoystickScreen>
     with WidgetsBindingObserver {
   static const Duration _joystickThrottle = Duration(milliseconds: 120);
+  static const Duration _joystickHeartbeatInterval = Duration(
+    milliseconds: 150,
+  );
   static const Duration _elbowStepInterval = Duration(milliseconds: 120);
 
   // Flip to -1 if physical J3 elbow servo orientation is reversed.
@@ -36,6 +39,8 @@ class _JoystickScreenState extends State<JoystickScreen>
   double baseX = 0;
   double shoulderY = 0;
   DateTime? _lastPrimarySentAt;
+  Timer? _joystickHeartbeatTimer;
+  bool _joystickHeld = false;
 
   Timer? _elbowHoldTimer;
   String? _activeElbowHold; // 'EXTEND' | 'BEND'
@@ -54,11 +59,11 @@ class _JoystickScreenState extends State<JoystickScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
       _stopElbowHold();
-      if (mounted && (baseX != 0 || shoulderY != 0)) {
-        setState(() {
-          baseX = 0;
-          shoulderY = 0;
-        });
+      _stopJoystickHeartbeat();
+      if (_joystickHeld || baseX != 0 || shoulderY != 0) {
+        final robot = context.read<RobotProvider>();
+        final esp32 = context.read<Esp32Service>();
+        _releasePrimaryJoystick(robot, esp32);
       }
     }
   }
@@ -66,6 +71,12 @@ class _JoystickScreenState extends State<JoystickScreen>
   @override
   void deactivate() {
     _stopElbowHold();
+    _stopJoystickHeartbeat();
+    if (_joystickHeld || baseX != 0 || shoulderY != 0) {
+      final robot = context.read<RobotProvider>();
+      final esp32 = context.read<Esp32Service>();
+      _releasePrimaryJoystick(robot, esp32);
+    }
     super.deactivate();
   }
 
@@ -73,6 +84,7 @@ class _JoystickScreenState extends State<JoystickScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _elbowHoldTimer?.cancel();
+    _stopJoystickHeartbeat();
     super.dispose();
   }
 
@@ -125,6 +137,74 @@ class _JoystickScreenState extends State<JoystickScreen>
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Map<String, dynamic> _buildJoystickPayload(Offset value) {
+    final mappedX = double.parse(value.dx.toStringAsFixed(2));
+    final mappedY = double.parse(value.dy.toStringAsFixed(2));
+    return <String, dynamic>{
+      'type': 'joystick',
+      'x': mappedX,
+      'y': mappedY,
+      'base': mappedX,
+      'shoulder': mappedY,
+      'speed': speed.round(),
+    };
+  }
+
+  void _ensureJoystickHeartbeat(RobotProvider robot, Esp32Service esp32) {
+    if (_joystickHeartbeatTimer != null) return;
+    _joystickHeartbeatTimer = Timer.periodic(_joystickHeartbeatInterval, (_) {
+      if (!mounted ||
+          !_joystickHeld ||
+          robot.emergencyStopped ||
+          robot.isPresetMode ||
+          esp32.selfTestActive ||
+          context.read<PresentService>().isExecuting) {
+        _stopJoystickHeartbeat();
+        return;
+      }
+      if (robot.isDemoMode) return;
+      if (!esp32.connected) {
+        _stopJoystickHeartbeat();
+        if (baseX != 0 || shoulderY != 0) {
+          setState(() {
+            baseX = 0;
+            shoulderY = 0;
+          });
+        }
+        _joystickHeld = false;
+        return;
+      }
+      final heldOffset = Offset(baseX, shoulderY);
+      if (heldOffset == Offset.zero) {
+        _stopJoystickHeartbeat();
+        return;
+      }
+      _lastPrimarySentAt = DateTime.now();
+      esp32.sendJoystickCommand(_buildJoystickPayload(heldOffset));
+    });
+  }
+
+  void _stopJoystickHeartbeat() {
+    _joystickHeartbeatTimer?.cancel();
+    _joystickHeartbeatTimer = null;
+  }
+
+  Future<void> _releasePrimaryJoystick(
+    RobotProvider robot,
+    Esp32Service esp32,
+  ) async {
+    _joystickHeld = false;
+    _stopJoystickHeartbeat();
+    _lastPrimarySentAt = null;
+    if (mounted && (baseX != 0 || shoulderY != 0)) {
+      setState(() {
+        baseX = 0;
+        shoulderY = 0;
+      });
+    }
+    await _sendPrimaryJoystickCommand(robot, esp32, Offset.zero);
+  }
+
   Future<void> _sendPrimaryJoystickCommand(
     RobotProvider robot,
     Esp32Service esp32,
@@ -151,27 +231,21 @@ class _JoystickScreenState extends State<JoystickScreen>
     if (robot.emergencyStopped) return;
 
     _lastPrimarySentAt = now;
-    final mappedX = double.parse(value.dx.toStringAsFixed(2));
-    final mappedY = double.parse(value.dy.toStringAsFixed(2));
-    final payload = <String, dynamic>{
-      'type': 'joystick',
-      'x': mappedX,
-      'y': mappedY,
-      'base': mappedX,
-      'shoulder': mappedY,
-      'speed': speed.round(),
-    };
+    final payload = _buildJoystickPayload(value);
 
     if (robot.isDemoMode) {
       present.recordAcceptedCommand(payload);
       return;
     }
 
-    final result = await esp32.sendCommand(payload);
+    final result = await esp32.sendJoystickCommand(payload);
 
     if (result.success && !robot.emergencyStopped) {
       present.recordAcceptedCommand(payload);
-    } else if (!result.success && mounted) {
+    } else if (!result.success &&
+        result.errorCode != 'superseded_by_release' &&
+        result.errorCode != 'cancelled' &&
+        mounted) {
       showCommandFeedback(context, result);
     }
   }
@@ -415,6 +489,9 @@ class _JoystickScreenState extends State<JoystickScreen>
     Esp32Service esp32,
   ) async {
     _stopElbowHold();
+    _joystickHeld = false;
+    _stopJoystickHeartbeat();
+    esp32.cancelPendingJoystickCommands();
     final present = context.read<PresentService>();
     if (present.isExecuting) {
       present.stopExecution();
@@ -632,6 +709,18 @@ class _JoystickScreenState extends State<JoystickScreen>
                                           ),
                                           enabled: canJoystick,
                                           onChanged: (value) {
+                                            if (value == Offset.zero) {
+                                              _releasePrimaryJoystick(
+                                                robot,
+                                                esp32,
+                                              );
+                                              return;
+                                            }
+                                            _joystickHeld = true;
+                                            _ensureJoystickHeartbeat(
+                                              robot,
+                                              esp32,
+                                            );
                                             setState(() {
                                               baseX = value.dx;
                                               shoulderY = value.dy;

@@ -333,6 +333,12 @@ class Esp32Service extends ChangeNotifier {
   Esp32Status? lastStatus;
   DateTime? lastConnectedAt;
 
+  bool _joystickInFlight = false;
+  Map<String, dynamic>? _pendingJoystickPayload;
+  Completer<CommandResult>? _pendingJoystickCompleter;
+  bool _joystickReleasePending = false;
+  int _joystickEpoch = 0;
+
   String get baseUrl => 'http://$ipAddress';
 
   List<ServoChannelStatus> get servoChannels {
@@ -591,13 +597,136 @@ class Esp32Service extends ChangeNotifier {
   Future<bool> reconnect() => connect();
 
   void disconnect() {
+    cancelPendingJoystickCommands();
     connected = false;
     errorMessage = null;
     unawaited(_unbindWifiNetworkIfAndroid());
     notifyListeners();
   }
 
+  /// Cancels any queued non-neutral joystick movement that has not yet been
+  /// dispatched to the ESP32 (used on Emergency Stop, disconnect, or release).
+  void cancelPendingJoystickCommands() {
+    _joystickEpoch++;
+    _pendingJoystickPayload = null;
+    _joystickReleasePending = false;
+    final completer = _pendingJoystickCompleter;
+    _pendingJoystickCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(
+        const CommandResult(
+          success: false,
+          accepted: false,
+          executed: false,
+          errorCode: 'cancelled',
+          message: 'Joystick command cancelled.',
+        ),
+      );
+    }
+  }
+
+  /// Sends joystick commands through a serialized, latest-value-wins queue so
+  /// concurrent HTTP requests cannot arrive out of order and a release (0,0)
+  /// always executes after any already in-flight movement without being
+  /// overwritten by older drag values.
+  Future<CommandResult> sendJoystickCommand(Map<String, dynamic> payload) {
+    if (!connected) {
+      return Future.value(
+        const CommandResult(
+          success: false,
+          accepted: false,
+          executed: false,
+          errorCode: 'not_connected',
+          message: 'ESP32 is not connected.',
+        ),
+      );
+    }
+
+    final x = (payload['x'] as num?)?.toDouble() ?? 0.0;
+    final y = (payload['y'] as num?)?.toDouble() ?? 0.0;
+    final isRelease = x.abs() < 0.001 && y.abs() < 0.001;
+
+    if (isRelease) {
+      _joystickEpoch++;
+      final oldCompleter = _pendingJoystickCompleter;
+      if (oldCompleter != null && !oldCompleter.isCompleted) {
+        oldCompleter.complete(
+          const CommandResult(
+            success: false,
+            accepted: false,
+            executed: false,
+            errorCode: 'superseded_by_release',
+            message: 'Joystick movement superseded by release.',
+          ),
+        );
+      }
+      _pendingJoystickPayload = Map<String, dynamic>.from(payload);
+      _pendingJoystickCompleter = Completer<CommandResult>();
+      _joystickReleasePending = true;
+    } else {
+      if (_joystickReleasePending) {
+        return Future.value(
+          const CommandResult(
+            success: false,
+            accepted: false,
+            executed: false,
+            errorCode: 'superseded_by_release',
+            message: 'Joystick movement ignored while release is pending.',
+          ),
+        );
+      }
+      _pendingJoystickPayload = Map<String, dynamic>.from(payload);
+      _pendingJoystickCompleter ??= Completer<CommandResult>();
+    }
+
+    final future = _pendingJoystickCompleter!.future;
+    if (!_joystickInFlight) {
+      unawaited(_drainJoystickQueue());
+    }
+    return future;
+  }
+
+  Future<void> _drainJoystickQueue() async {
+    if (_joystickInFlight) return;
+    _joystickInFlight = true;
+    try {
+      while (_pendingJoystickPayload != null && connected) {
+        final payload = _pendingJoystickPayload!;
+        final completer = _pendingJoystickCompleter;
+        final isRelease = _joystickReleasePending;
+        final epoch = _joystickEpoch;
+
+        _pendingJoystickPayload = null;
+        _pendingJoystickCompleter = null;
+        _joystickReleasePending = false;
+
+        final result = await sendCommand(payload);
+        if (completer != null && !completer.isCompleted) {
+          if (!isRelease && epoch != _joystickEpoch) {
+            completer.complete(
+              const CommandResult(
+                success: false,
+                accepted: false,
+                executed: false,
+                errorCode: 'superseded_by_release',
+                message: 'Joystick movement superseded by release.',
+              ),
+            );
+          } else {
+            completer.complete(result);
+          }
+        }
+      }
+    } finally {
+      _joystickInFlight = false;
+    }
+  }
+
   Future<CommandResult> sendCommand(Map<String, dynamic> command) async {
+    final type = (command['type'] as String? ?? '').toLowerCase();
+    if (type == 'emergency_stop' || type == 'estop') {
+      cancelPendingJoystickCommands();
+    }
     if (!connected) {
       return const CommandResult(
         success: false,

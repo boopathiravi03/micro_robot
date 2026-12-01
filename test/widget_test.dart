@@ -2293,4 +2293,261 @@ void main() {
       expect(sentPayloads, isEmpty);
     },
   );
+
+  test(
+    'Serialized latest-value-wins joystick queue prevents out-of-order release and drops stale movements',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final sentPayloads = <Map<String, dynamic>>[];
+      final inFlightGates = <Completer<http.Response>>[];
+
+      final client = MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/status') {
+          return http.Response(
+            jsonEncode({
+              'online': true,
+              'device': 'Micro Robot',
+              'ip': '192.168.4.1',
+              'servo_count': 4,
+              'hardware_connected': false,
+              'servo_output_enabled': true,
+              'emergency_stop': false,
+            }),
+            200,
+          );
+        }
+        final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+        sentPayloads.add(decoded);
+        final gate = Completer<http.Response>();
+        inFlightGates.add(gate);
+        return gate.future;
+      });
+
+      final esp32 = Esp32Service(client: client);
+      await esp32.connect();
+
+      // 1. First movement enters flight immediately
+      final move1Future = esp32.sendJoystickCommand({
+        'type': 'joystick',
+        'x': 0.4,
+        'y': 0.2,
+        'speed': 50,
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(sentPayloads.length, 1);
+      expect(sentPayloads.first['x'], 0.4);
+
+      // 2. Rapid movements while move1 is in flight coalesce (latest-value-wins)
+      final move2Future = esp32.sendJoystickCommand({
+        'type': 'joystick',
+        'x': 0.6,
+        'y': 0.3,
+        'speed': 50,
+      });
+      final move3Future = esp32.sendJoystickCommand({
+        'type': 'joystick',
+        'x': 0.9,
+        'y': 0.5,
+        'speed': 50,
+      });
+
+      // 3. Release arrives while move1 is still in flight -> supersedes move2/move3
+      final releaseFuture = esp32.sendJoystickCommand({
+        'type': 'joystick',
+        'x': 0.0,
+        'y': 0.0,
+        'speed': 50,
+      });
+
+      // Complete move1 -> drain loop must send release (0.0, 0.0) next, NOT 0.6 or 0.9
+      inFlightGates[0].complete(
+        http.Response(
+          jsonEncode({'ok': true, 'accepted': true, 'executed': true}),
+          200,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(sentPayloads.length, 2);
+      expect(sentPayloads.last['x'], 0.0);
+      expect(sentPayloads.last['y'], 0.0);
+
+      inFlightGates[1].complete(
+        http.Response(
+          jsonEncode({'ok': true, 'accepted': true, 'executed': true}),
+          200,
+        ),
+      );
+      final move2Res = await move2Future;
+      final move3Res = await move3Future;
+      final releaseRes = await releaseFuture;
+      await move1Future;
+
+      expect(move2Res.errorCode, 'superseded_by_release');
+      expect(move3Res.errorCode, 'superseded_by_release');
+      expect(releaseRes.success, isTrue);
+    },
+  );
+
+  testWidgets(
+    'Joystick heartbeat stops on release, pointer cancel, app backgrounding, and Emergency Stop',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final sentPayloads = <Map<String, dynamic>>[];
+
+      final client = MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/status') {
+          return http.Response(
+            jsonEncode({
+              'online': true,
+              'device': 'Micro Robot',
+              'ip': '192.168.4.1',
+              'servo_count': 4,
+              'hardware_connected': false,
+              'servo_output_enabled': true,
+              'emergency_stop': false,
+              'self_test_active': false,
+              'self_test_completed': false,
+              'self_test_state': 'idle',
+              'self_test_current_servo': '',
+              'self_test_progress': 0,
+            }),
+            200,
+          );
+        }
+        sentPayloads.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response(
+          jsonEncode({'ok': true, 'accepted': true, 'executed': true}),
+          200,
+        );
+      });
+
+      final robot = RobotProvider();
+      await robot.setMode(RobotMode.manual);
+      final esp32 = Esp32Service(client: client);
+      await esp32.connect();
+      final present = PresentService();
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: JoystickScreen(onExit: () {})),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final joystickFinder = find.byKey(const ValueKey('joystick_primary'));
+
+      // Hold joystick -> heartbeat sends periodic updates every ~150 ms
+      final holdGesture = await tester.startGesture(
+        tester.getCenter(joystickFinder) + const Offset(35, -20),
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      final nonZeroCount = sentPayloads
+          .where(
+            (p) =>
+                p['type'] == 'joystick' &&
+                ((p['x'] as num) != 0 || (p['y'] as num) != 0),
+          )
+          .length;
+      expect(nonZeroCount, greaterThanOrEqualTo(2));
+
+      // Release -> neutral sent immediately, and NO further heartbeats after release
+      await holdGesture.up();
+      await tester.pump();
+      expect(sentPayloads.last['x'], 0.0);
+      expect(sentPayloads.last['y'], 0.0);
+      final countAfterRelease = sentPayloads.length;
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(sentPayloads.length, countAfterRelease);
+
+      // Pointer cancellation also sends neutral and stops heartbeat
+      sentPayloads.clear();
+      final cancelGesture = await tester.startGesture(
+        tester.getCenter(joystickFinder) + const Offset(30, 0),
+      );
+      await tester.pump();
+      await cancelGesture.cancel();
+      await tester.pump();
+      expect(sentPayloads.last['x'], 0.0);
+      final countAfterCancel = sentPayloads.length;
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(sentPayloads.length, countAfterCancel);
+
+      // App backgrounding cancels joystick movement and sends neutral
+      sentPayloads.clear();
+      final bgGesture = await tester.startGesture(
+        tester.getCenter(joystickFinder) + const Offset(25, 10),
+      );
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(sentPayloads.last['x'], 0.0);
+      final countAfterBg = sentPayloads.length;
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(sentPayloads.length, countAfterBg);
+      await bgGesture.up();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      // Emergency Stop cancels active joystick commands and stops heartbeat
+      sentPayloads.clear();
+      final estopGesture = await tester.startGesture(
+        tester.getCenter(joystickFinder) + const Offset(25, -15),
+      );
+      await tester.pump();
+      await tester.tap(find.text('EMERGENCY STOP'));
+      await tester.pump();
+      expect(sentPayloads.last['type'], 'emergency_stop');
+      final countAfterEstop = sentPayloads.length;
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(sentPayloads.length, countAfterEstop);
+      await estopGesture.up();
+    },
+  );
+
+  test(
+    'Firmware source enforces joystick neutral hold, 400ms timeout, command priority, single self-test completion, and J1-G1 mapping',
+    () {
+      final ino = File(
+        'firmware/micro_robot_esp32/micro_robot_esp32.ino',
+      ).readAsStringSync();
+      final config = File(
+        'firmware/micro_robot_esp32/config.h',
+      ).readAsStringSync();
+
+      // J1=13, J2=14, J3=25, G1=26
+      expect(config.contains('PIN_J1_BASE     = 13'), isTrue);
+      expect(config.contains('PIN_J2_SHOULDER = 14'), isTrue);
+      expect(config.contains('PIN_J3_ELBOW    = 25'), isTrue);
+      expect(config.contains('PIN_G1_GRIPPER  = 26'), isTrue);
+
+      // Neutral holds currentAngle rather than snapping to home, keeping servo attached
+      expect(ino.contains('holdJoystickAtCurrentPosition()'), isTrue);
+      expect(ino.contains('targetAngle[0] = currentAngle[0];'), isTrue);
+      expect(ino.contains('targetAngle[1] = currentAngle[1];'), isTrue);
+
+      // 400ms joystick timeout safety
+      expect(ino.contains('JOYSTICK_TIMEOUT_MS = 400'), isTrue);
+      expect(ino.contains('updateJoystickTimeout()'), isTrue);
+      expect(ino.contains('[JOYSTICK_TIMEOUT]'), isTrue);
+
+      // Non-joystick commands clear joystickActive so timeout cannot override newer servo/preset/self_test
+      expect(
+        RegExp(r'joystickActive\s*=\s*false;').allMatches(ino).length,
+        greaterThanOrEqualTo(6),
+      );
+
+      // Startup self-test ends cleanly once with selfTestActive=false & motionActive=false
+      expect(ino.contains('if (selfTestServoIndex >= SERVO_COUNT)'), isTrue);
+      expect(ino.contains('selfTestCompleted = true;'), isTrue);
+      expect(ino.contains('motionActive = false;'), isTrue);
+    },
+  );
 }

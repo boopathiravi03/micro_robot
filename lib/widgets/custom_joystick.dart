@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 
 class CustomJoystick extends StatefulWidget {
   final ValueChanged<Offset> onChanged;
+  final VoidCallback? onReleased;
   final bool enabled;
 
   const CustomJoystick({
     super.key,
     required this.onChanged,
+    this.onReleased,
     this.enabled = true,
   });
 
@@ -51,6 +53,7 @@ class _CustomJoystickState extends State<CustomJoystick> {
   void reset() {
     setState(() => position = Offset.zero);
     widget.onChanged(Offset.zero);
+    widget.onReleased?.call();
   }
 
   @override
@@ -67,6 +70,7 @@ class _CustomJoystickState extends State<CustomJoystick> {
               ? (details) => updatePosition(details.localPosition, size)
               : null,
           onPanEnd: widget.enabled ? (_) => reset() : null,
+          onPanCancel: widget.enabled ? () => reset() : null,
           child: CustomPaint(
             size: size,
             painter: JoystickPainter(position, enabled: widget.enabled),
