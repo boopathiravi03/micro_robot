@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../providers/robot_provider.dart';
 import '../services/esp32_service.dart';
+import 'diagnostics_screen.dart';
 
 const Color _settingsPanel = Color(0xFF151F30);
 const Color _settingsBlue = Color(0xFF38BDF8);
@@ -357,9 +358,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Text(
                     switch (robot.mode) {
                       RobotMode.manual =>
-                        'Manual Mode: Control joints with dual joysticks (requires ESP32 connection and calibration).',
+                        'Manual Mode: Control J1–J3 & G1 with the 3DOF console (requires ESP32 connection and 4/4 calibration).',
                       RobotMode.preset =>
-                        'Preset Mode: Apply built-in or custom saved robot positions; joysticks are locked.',
+                        'Preset Mode: Execute Saved Presents and built-in positions; manual joystick controls are locked.',
                       RobotMode.demo =>
                         'Demo Mode: Explore simulated movements only; never sends physical hardware commands.',
                     },
@@ -418,6 +419,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const Text(
                     'Mandatory safety restrictions cannot be disabled. A physical emergency power cutoff is required independently of the app.',
                     style: TextStyle(color: _settingsMuted, fontSize: 11),
+                  ),
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('settings_calibration_button'),
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => Scaffold(
+                              appBar: AppBar(
+                                backgroundColor: const Color(0xFF0B1220),
+                                title: const Text('Calibration & Diagnostics'),
+                              ),
+                              body: const DiagnosticsScreen(),
+                            ),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.tune),
+                      label: const Text('Open Calibration & Diagnostics'),
+                    ),
                   ),
                 ],
               ),

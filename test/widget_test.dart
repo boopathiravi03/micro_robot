@@ -1514,4 +1514,291 @@ void main() {
       expect(controlCalls, 0);
     },
   );
+
+  test(
+    'Esp32Service.sendCommand preserves connection on 4xx dry-run/safety rejections and disconnects on 5xx/network errors',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      String mode = '409';
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          return http.Response(
+            jsonEncode({
+              'device': 'Micro Robot ESP32',
+              'status': 'online',
+              'wifi': 'connected',
+              'ip': '192.168.4.1',
+              'mode': 'manual',
+              'servo_count': 4,
+              'hardware_connected': false,
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/control') {
+          switch (mode) {
+            case '409':
+              return http.Response(
+                jsonEncode({
+                  'ok': false,
+                  'accepted': true,
+                  'executed': false,
+                  'error': 'hardware_not_connected',
+                  'message': 'Dry-run only; hardware_connected=false.',
+                }),
+                409,
+              );
+            case '423':
+              return http.Response(
+                jsonEncode({
+                  'ok': false,
+                  'accepted': false,
+                  'executed': false,
+                  'error': 'emergency_stop_active',
+                  'message': 'Emergency Stop active.',
+                }),
+                423,
+              );
+            case '400':
+              return http.Response(
+                jsonEncode({
+                  'ok': false,
+                  'accepted': false,
+                  'executed': false,
+                  'error': 'angle_out_of_limits',
+                  'message': 'Angle outside 0-180.',
+                }),
+                400,
+              );
+            case '200_dry':
+              return http.Response(
+                jsonEncode({
+                  'ok': true,
+                  'accepted': true,
+                  'executed': false,
+                  'message': 'Emergency Stop latched.',
+                }),
+                200,
+              );
+            case '503':
+              return http.Response('Service Unavailable', 503);
+            case 'timeout':
+              throw TimeoutException('Timed out');
+          }
+        }
+        return http.Response('not found', 404);
+      });
+
+      final esp32 = Esp32Service(client: mockClient);
+      expect(await esp32.connect(), isTrue);
+
+      // 409 hardware_not_connected keeps ESP32 connected and reports accepted=true, executed=false
+      final dryRes = await esp32.sendCommand({
+        'type': 'servo',
+        'motor': 'J1',
+        'servo': 'Base',
+        'angle': 90,
+        'speed': 50,
+      });
+      expect(dryRes.success, isFalse);
+      expect(dryRes.accepted, isTrue);
+      expect(dryRes.executed, isFalse);
+      expect(dryRes.errorCode, 'hardware_not_connected');
+      expect(esp32.connected, isTrue);
+
+      // 423 emergency_stop_active keeps ESP32 connected
+      mode = '423';
+      final estopRes = await esp32.sendCommand({'type': 'reset'});
+      expect(estopRes.success, isFalse);
+      expect(estopRes.errorCode, 'emergency_stop_active');
+      expect(esp32.connected, isTrue);
+
+      // 400 validation error keeps ESP32 connected
+      mode = '400';
+      final badAngle = await esp32.sendCommand({
+        'type': 'servo',
+        'motor': 'J3',
+        'servo': 'Elbow',
+        'angle': 250,
+      });
+      expect(badAngle.success, isFalse);
+      expect(badAngle.errorCode, 'angle_out_of_limits');
+      expect(esp32.connected, isTrue);
+
+      // 200 emergency_stop returns success=true, executed=false
+      mode = '200_dry';
+      final eStopAck = await esp32.sendCommand({'type': 'emergency_stop'});
+      expect(eStopAck.success, isTrue);
+      expect(eStopAck.accepted, isTrue);
+      expect(eStopAck.executed, isFalse);
+
+      // 503 marks ESP32 disconnected
+      mode = '503';
+      final serverErr = await esp32.sendCommand({
+        'type': 'gripper',
+        'actuator': 'G1',
+        'action': 'OPEN',
+      });
+      expect(serverErr.success, isFalse);
+      expect(esp32.connected, isFalse);
+
+      // Reconnect then timeout marks ESP32 disconnected
+      expect(await esp32.reconnect(), isTrue);
+      mode = 'timeout';
+      final timeoutRes = await esp32.sendCommand({
+        'type': 'joystick',
+        'x': 0.5,
+        'y': -0.5,
+      });
+      expect(timeoutRes.success, isFalse);
+      expect(timeoutRes.errorCode, 'timeout');
+      expect(esp32.connected, isFalse);
+    },
+  );
+
+  testWidgets(
+    'Extended /status JSON, dry-run 200 response, built-in presets hardware execution, and Settings calibration access work safely',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final sentPayloads = <Map<String, dynamic>>[];
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          return http.Response(
+            jsonEncode({
+              'device': 'Micro Robot ESP32',
+              'status': 'online',
+              'wifi': 'connected',
+              'ip': '192.168.4.1',
+              'mode': 'manual',
+              'servo_count': 4,
+              'hardware_connected': false,
+              'emergency_stopped': false,
+              'angles': {
+                'Base': 90,
+                'Shoulder': 90,
+                'Elbow': 90,
+                'Gripper': 90,
+              },
+              'targets': {
+                'Base': 90,
+                'Shoulder': 90,
+                'Elbow': 90,
+                'Gripper': 90,
+              },
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/control') {
+          sentPayloads.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'accepted': true,
+              'executed': false,
+              'dry_run': true,
+              'message': 'Servo target accepted.',
+              'hardware_connected': false,
+            }),
+            200,
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: mockClient);
+      final present = PresentService();
+      expect(await esp32.connect(), isTrue);
+      expect(esp32.lastStatus?.emergencyStopped, isFalse);
+      expect(esp32.lastStatus?.angles['Base'], 90.0);
+      expect(esp32.lastStatus?.targets['Elbow'], 90.0);
+
+      // Dry-run 200 command returns accepted=true, executed=false, dryRun=true
+      final dryOk = await esp32.sendCommand({
+        'type': 'servo',
+        'motor': 'J1',
+        'servo': 'Base',
+        'angle': 100,
+      });
+      expect(dryOk.success, isTrue);
+      expect(dryOk.accepted, isTrue);
+      expect(dryOk.executed, isFalse);
+      expect(dryOk.dryRun, isTrue);
+      sentPayloads.clear();
+
+      // Built-in presets visible on PresetsScreen; Demo Mode sends 0 HTTP commands
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
+          ],
+          child: const MaterialApp(home: Scaffold(body: PresetsScreen())),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('BUILT-IN POSITIONS'), findsOneWidget);
+      expect(find.text('Home Position'), findsOneWidget);
+      expect(find.text('Standby Position'), findsOneWidget);
+      expect(find.text('Pick Position'), findsOneWidget);
+      expect(find.text('Reach Position'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('apply_builtin_pick')),
+      );
+      await tester.tap(find.byKey(const ValueKey('apply_builtin_pick')));
+      await tester.pumpAndSettle();
+      expect(sentPayloads, isEmpty);
+      expect(robot.angles['Elbow'], 60);
+
+      // Preset Mode with 4/4 calibration sends 3 servo + 1 gripper commands to ESP32
+      await robot.setMode(RobotMode.preset);
+      for (final joint in ['Base', 'Shoulder', 'Elbow', 'Gripper']) {
+        await robot.saveJointCalibration(
+          joint,
+          minLimit: 0,
+          maxLimit: 180,
+          center: 90,
+        );
+      }
+      await tester.pump();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('apply_builtin_reach')),
+      );
+      await tester.tap(find.byKey(const ValueKey('apply_builtin_reach')));
+      await tester.pumpAndSettle();
+
+      expect(sentPayloads.length, 4);
+      expect(sentPayloads[0]['motor'], 'J1');
+      expect(sentPayloads[1]['motor'], 'J2');
+      expect(sentPayloads[2]['motor'], 'J3');
+      expect(sentPayloads[3]['type'], 'gripper');
+
+      // SettingsScreen exposes Calibration & Diagnostics access
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
+          ],
+          child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('settings_calibration_button')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('settings_calibration_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Calibration & Diagnostics'), findsOneWidget);
+    },
+  );
 }

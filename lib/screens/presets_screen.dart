@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/present_model.dart';
+import '../models/servo_model.dart';
 import '../providers/robot_provider.dart';
 import '../services/esp32_service.dart';
 import '../services/present_service.dart';
@@ -102,6 +103,146 @@ class PresetsScreen extends StatelessWidget {
             backgroundColor: Colors.red.shade800,
           ),
         );
+    }
+  }
+
+  Future<void> _applyBuiltInPreset(
+    BuildContext context,
+    RobotProvider robot,
+    Esp32Service esp32,
+    PresentService presentService,
+    RobotPreset preset,
+  ) async {
+    if (presentService.isExecuting || presentService.isRecording) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Stop active PRESENT recording/playback before applying a position.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    if (robot.emergencyStopped) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Emergency Stop is active. Controls are locked.'),
+          ),
+        );
+      return;
+    }
+
+    if (!robot.canUsePresets) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Switch to Preset Mode or Demo Mode in Settings to apply positions.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    if (!preset.isWithinProfiles(robot.servoProfiles)) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Preset angles exceed calibrated joint limits.'),
+          ),
+        );
+      return;
+    }
+
+    if (robot.isDemoMode) {
+      robot.applyPreset(preset);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('${preset.name} simulated locally (Demo Mode).'),
+          ),
+        );
+      return;
+    }
+
+    if (!esp32.connected) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Connect ESP32 in Settings before physical presets.'),
+          ),
+        );
+      return;
+    }
+
+    if (!robot.isFullyCalibrated) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Complete 4/4 actuator calibration first (${robot.calibratedJointCount}/4).',
+            ),
+          ),
+        );
+      return;
+    }
+
+    const jointOrder = ['Base', 'Shoulder', 'Elbow'];
+    for (final jointKey in jointOrder) {
+      final angle = preset.angles[jointKey];
+      final profile = robot.profileFor(jointKey);
+      if (angle == null || profile == null) continue;
+      final res = await esp32.sendCommand({
+        'type': 'servo',
+        'motor': profile.motorId,
+        'servo': jointKey,
+        'angle': angle.round(),
+        'speed': 50,
+      });
+      if (!res.success || robot.emergencyStopped) {
+        if (context.mounted) {
+          showCommandFeedback(context, res);
+        }
+        return;
+      }
+      robot.updateAngle(jointKey, angle);
+    }
+
+    final gripperRes = await esp32.sendCommand({
+      'type': 'gripper',
+      'actuator': 'G1',
+      'action': preset.gripperState.label,
+      'open': preset.gripperState == GripperIntent.open,
+    });
+    if (!gripperRes.success || robot.emergencyStopped) {
+      if (context.mounted) {
+        showCommandFeedback(context, gripperRes);
+      }
+      return;
+    }
+    robot.setGripperIntent(preset.gripperState);
+
+    if (context.mounted) {
+      showCommandFeedback(
+        context,
+        CommandResult(
+          success: true,
+          accepted: gripperRes.accepted,
+          executed: gripperRes.executed,
+          dryRun: gripperRes.dryRun,
+          message: '${preset.name} sent to ESP32.',
+        ),
+      );
     }
   }
 
@@ -421,6 +562,78 @@ class PresetsScreen extends StatelessWidget {
                   ),
                 );
               }),
+
+            const SizedBox(height: 24),
+            const Text(
+              'BUILT-IN POSITIONS',
+              style: TextStyle(
+                color: presetBlue,
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1.4,
+              ),
+            ),
+            const SizedBox(height: 10),
+            ...robot.builtInPresets.map((preset) {
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: presetPanel,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.white10),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.bookmark_outline,
+                      color: presetBlue,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            preset.name,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            'J1 ${preset.angles['Base']?.round() ?? 90}° · J2 ${preset.angles['Shoulder']?.round() ?? 90}° · J3 ${preset.angles['Elbow']?.round() ?? 90}° · G1 ${preset.gripperState.label}',
+                            style: const TextStyle(
+                              color: presetMuted,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      key: ValueKey('apply_builtin_${preset.id}'),
+                      onPressed: presentService.isExecuting
+                          ? null
+                          : () => _applyBuiltInPreset(
+                              context,
+                              robot,
+                              esp32,
+                              presentService,
+                              preset,
+                            ),
+                      child: const Text('APPLY'),
+                    ),
+                  ],
+                ),
+              );
+            }),
           ],
         ),
       ),

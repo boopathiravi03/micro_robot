@@ -1,48 +1,87 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ArduinoJson.h>
+#include "config.h"
+
+#if ENABLE_PHYSICAL_SERVOS
+  #include <ESP32Servo.h>
+#endif
 
 // ============================================================================
-// Micro Robot 3DOF – Phase 2 ESP32 HTTP Control Firmware (DRY-RUN ONLY)
+// Micro Robot 3DOF – ESP32-WROOM HTTP Control Firmware
 //
-// SAFETY NOTICE:
-// - NO servo libraries (ESP32Servo) are included.
-// - NO LEDC/PWM outputs are initialized or attached.
-// - NO servo GPIO pins are energized.
-// - hardware_connected remains false at all times in Phase 2.
-// - Physical movement requests are validated and rejected with
-//   hardware_not_connected (dry-run only).
+// Compatible with ESP32 Arduino Core 2.x / 3.x + ArduinoJson + ESP32Servo.
+// When ENABLE_PHYSICAL_SERVOS is false (default handover state), zero PWM
+// channels are attached or energized and hardware_connected stays false.
 // ============================================================================
 
-static const char* AP_SSID = "MicroRobot";
-static const char* AP_PASS = "MicroRobot@2026";
-static const IPAddress AP_IP(192, 168, 4, 1);
-static const IPAddress AP_GATEWAY(192, 168, 4, 1);
-static const IPAddress AP_SUBNET(255, 255, 255, 0);
+static const IPAddress AP_IP(AP_IP_ADDR);
+static const IPAddress AP_GATEWAY(AP_GATEWAY_ADDR);
+static const IPAddress AP_SUBNET(AP_SUBNET_MASK);
 
-static const bool HARDWARE_CONNECTED = false;
-static const int SERVO_COUNT = 4;
-
-WebServer server(80);
-
-struct JointProfile {
-  const char* motorId;
-  const char* jointKey;
-  const char* servoType;
-  float minLimit;
-  float maxLimit;
-  float logicalCenter;
-};
-
-// Matches Flutter Robot3DofConfig / RobotJoint exactly (3 x MG996R + 1 x MG90S)
-static const JointProfile JOINTS[SERVO_COUNT] = {
-  {"J1", "Base",     "MG996R", 0.0f, 180.0f, 90.0f},
-  {"J2", "Shoulder", "MG996R", 0.0f, 180.0f, 90.0f},
-  {"J3", "Elbow",    "MG996R", 0.0f, 180.0f, 90.0f},
-  {"G1", "Gripper",  "MG90S",  0.0f, 180.0f, 90.0f},
-};
+WebServer server(HTTP_PORT);
 
 static bool emergencyStopped = false;
+static bool hardwareAttached = false;
+static float commandedAngles[SERVO_COUNT] = {90.0f, 90.0f, 90.0f, 90.0f};
+static float targetAngles[SERVO_COUNT]    = {90.0f, 90.0f, 90.0f, 90.0f};
+static int activeSpeedPercent = DEFAULT_SPEED_PCT;
+
+#if ENABLE_PHYSICAL_SERVOS
+static Servo servos[SERVO_COUNT];
+#endif
+
+bool isHardwareConnected() {
+#if ENABLE_PHYSICAL_SERVOS
+  if (!hardwareAttached) return false;
+  for (int i = 0; i < SERVO_COUNT; i++) {
+    if (!servos[i].attached()) return false;
+  }
+  return true;
+#else
+  return false;
+#endif
+}
+
+void attachVerifiedHardwareIfEnabled() {
+#if ENABLE_PHYSICAL_SERVOS
+  for (int i = 0; i < SERVO_COUNT; i++) {
+    if (JOINT_CONFIGS[i].gpioPin < 0) {
+      hardwareAttached = false;
+      return;
+    }
+  }
+  bool allOk = true;
+  for (int i = 0; i < SERVO_COUNT; i++) {
+    servos[i].setPeriodHertz(SERVO_PWM_FREQ_HZ);
+    const int channel = servos[i].attach(
+      JOINT_CONFIGS[i].gpioPin,
+      SERVO_MIN_PULSE_US,
+      SERVO_MAX_PULSE_US
+    );
+    if (channel < 0 || !servos[i].attached()) {
+      allOk = false;
+    }
+    commandedAngles[i] = JOINT_CONFIGS[i].safeStartupAngle;
+    targetAngles[i] = JOINT_CONFIGS[i].safeStartupAngle;
+    // Note: Do NOT command sudden movement on boot.
+  }
+  hardwareAttached = allOk;
+#else
+  hardwareAttached = false;
+#endif
+}
+
+void detachHardwareServos() {
+#if ENABLE_PHYSICAL_SERVOS
+  for (int i = 0; i < SERVO_COUNT; i++) {
+    if (servos[i].attached()) {
+      servos[i].detach();
+    }
+  }
+#endif
+  hardwareAttached = false;
+}
 
 void sendJsonResponse(int statusCode, JsonDocument& doc) {
   String out;
@@ -54,59 +93,74 @@ void sendErrorResponse(
   int statusCode,
   const char* errorCode,
   const char* message,
-  bool dryRun = true
+  bool accepted = false
 ) {
   StaticJsonDocument<384> doc;
   doc["ok"] = false;
-  doc["dry_run"] = dryRun;
+  doc["accepted"] = accepted;
   doc["executed"] = false;
+  doc["dry_run"] = !isHardwareConnected();
   doc["error"] = errorCode;
   doc["message"] = message;
-  doc["hardware_connected"] = HARDWARE_CONNECTED;
+  doc["hardware_connected"] = isHardwareConnected();
   doc["emergency_stopped"] = emergencyStopped;
   sendJsonResponse(statusCode, doc);
 }
 
-const JointProfile* findJoint(const char* motorId, const char* jointKey) {
+int findJointIndex(const char* motorId, const char* jointKey) {
+  const bool hasMotor = (motorId != nullptr && strlen(motorId) > 0);
+  const bool hasKey = (jointKey != nullptr && strlen(jointKey) > 0);
+  if (!hasMotor && !hasKey) return -1;
+
   for (int i = 0; i < SERVO_COUNT; i++) {
     const bool motorMatches =
-        (motorId == nullptr || strlen(motorId) == 0 ||
-         strcmp(JOINTS[i].motorId, motorId) == 0);
+        !hasMotor || strcmp(JOINT_CONFIGS[i].motorId, motorId) == 0;
     const bool keyMatches =
-        (jointKey == nullptr || strlen(jointKey) == 0 ||
-         strcmp(JOINTS[i].jointKey, jointKey) == 0);
-
-    if ((motorId != nullptr && strlen(motorId) > 0 &&
-         jointKey != nullptr && strlen(jointKey) > 0 &&
-         motorMatches && keyMatches)) {
-      return &JOINTS[i];
-    }
-    if ((motorId == nullptr || strlen(motorId) == 0) &&
-        jointKey != nullptr && strlen(jointKey) > 0 && keyMatches) {
-      return &JOINTS[i];
-    }
-    if ((jointKey == nullptr || strlen(jointKey) == 0) &&
-        motorId != nullptr && strlen(motorId) > 0 && motorMatches) {
-      return &JOINTS[i];
+        !hasKey || strcmp(JOINT_CONFIGS[i].jointKey, jointKey) == 0;
+    if (motorMatches && keyMatches) {
+      return i;
     }
   }
-  return nullptr;
+  return -1;
 }
 
 bool isValidSpeed(JsonVariantConst speedVar, int& outSpeed) {
   if (speedVar.isNull()) {
-    outSpeed = 50;
+    outSpeed = DEFAULT_SPEED_PCT;
     return true;
   }
   if (!speedVar.is<int>() && !speedVar.is<float>() && !speedVar.is<double>()) {
     return false;
   }
   const float speedVal = speedVar.as<float>();
-  if (speedVal < 10.0f || speedVal > 100.0f) {
+  if (speedVal < static_cast<float>(MIN_SPEED_PERCENT) ||
+      speedVal > static_cast<float>(MAX_SPEED_PERCENT)) {
     return false;
   }
   outSpeed = static_cast<int>(roundf(speedVal));
   return true;
+}
+
+float applyDirection(int idx, float angle) {
+  if (!JOINT_CONFIGS[idx].inverted) return angle;
+  return JOINT_CONFIGS[idx].minAngle +
+         (JOINT_CONFIGS[idx].maxAngle - angle);
+}
+
+bool writeJointSetpoint(int idx, float angle) {
+  targetAngles[idx] = angle;
+#if ENABLE_PHYSICAL_SERVOS
+  if (!isHardwareConnected() || emergencyStopped) {
+    return false;
+  }
+  const float physicalAngle = applyDirection(idx, angle);
+  servos[idx].write(static_cast<int>(roundf(physicalAngle)));
+  commandedAngles[idx] = angle;
+  return true;
+#else
+  (void)applyDirection(idx, angle);
+  return false;
+#endif
 }
 
 // Preserved GET /
@@ -114,7 +168,9 @@ void handleRoot() {
   server.send(
     200,
     "text/plain",
-    "Micro Robot ESP32 HTTP Server Online (Dry-Run Mode)"
+    isHardwareConnected()
+      ? "Micro Robot ESP32 HTTP Server Online"
+      : "Micro Robot ESP32 HTTP Server Online (Dry-Run Mode)"
   );
 }
 
@@ -127,21 +183,46 @@ void handleStatus() {
   doc["ip"] = "192.168.4.1";
   doc["mode"] = "manual";
   doc["servo_count"] = SERVO_COUNT;
-  doc["hardware_connected"] = HARDWARE_CONNECTED;
+  doc["hardware_connected"] = isHardwareConnected();
   sendJsonResponse(200, doc);
 }
 
 void handleEmergencyStopCommand() {
   emergencyStopped = true;
+  // Hold current setpoints and detach PWM outputs if physical servos are enabled.
+  for (int i = 0; i < SERVO_COUNT; i++) {
+    targetAngles[i] = commandedAngles[i];
+  }
+  detachHardwareServos();
 
   StaticJsonDocument<256> doc;
   doc["ok"] = true;
-  doc["dry_run"] = true;
+  doc["accepted"] = true;
   doc["executed"] = false;
+  doc["dry_run"] = !isHardwareConnected();
   doc["type"] = "emergency_stop";
   doc["emergency_stopped"] = true;
-  doc["hardware_connected"] = HARDWARE_CONNECTED;
-  doc["message"] = "Emergency Stop latched (dry-run; no physical servos attached).";
+  doc["hardware_connected"] = isHardwareConnected();
+  doc["message"] =
+      "Emergency Stop latched. Software E-stop is not a substitute for physical power isolation.";
+  sendJsonResponse(200, doc);
+}
+
+void handleClearEmergencyStopCommand() {
+  emergencyStopped = false;
+#if ENABLE_PHYSICAL_SERVOS
+  attachVerifiedHardwareIfEnabled();
+#endif
+
+  StaticJsonDocument<256> doc;
+  doc["ok"] = true;
+  doc["accepted"] = true;
+  doc["executed"] = false;
+  doc["dry_run"] = !isHardwareConnected();
+  doc["type"] = "clear_emergency_stop";
+  doc["emergency_stopped"] = false;
+  doc["hardware_connected"] = isHardwareConnected();
+  doc["message"] = "Emergency Stop cleared. No automatic joint movement performed.";
   sendJsonResponse(200, doc);
 }
 
@@ -150,17 +231,32 @@ void handleResetCommand() {
     sendErrorResponse(
       423,
       "emergency_stop_active",
-      "Reset blocked while Emergency Stop is active. Do not move joints automatically."
+      "Reset rejected while Emergency Stop is active. Use explicit recovery first."
     );
     return;
   }
 
-  // Phase 2: Never move joints to 90 degrees or energize hardware.
-  sendErrorResponse(
-    409,
-    "hardware_not_connected",
-    "Reset validated in dry-run only; no joints moved because hardware_connected=false."
-  );
+  if (!isHardwareConnected()) {
+    sendErrorResponse(
+      409,
+      "hardware_not_connected",
+      "Reset validated in dry-run only; no joints moved because hardware_connected=false.",
+      true
+    );
+    return;
+  }
+
+  // Never automatically jump joints to 90 degrees during reset.
+  StaticJsonDocument<256> doc;
+  doc["ok"] = true;
+  doc["accepted"] = true;
+  doc["executed"] = false;
+  doc["dry_run"] = false;
+  doc["type"] = "reset";
+  doc["hardware_connected"] = true;
+  doc["message"] =
+      "Reset acknowledged safely without automatic 90-degree joint movement.";
+  sendJsonResponse(200, doc);
 }
 
 void handleServoCommand(JsonObjectConst root) {
@@ -175,17 +271,8 @@ void handleServoCommand(JsonObjectConst root) {
 
   const char* motorId = root["motor"] | "";
   const char* servoKey = root["servo"] | "";
-  if (strlen(motorId) == 0 && strlen(servoKey) == 0) {
-    sendErrorResponse(
-      400,
-      "unknown_actuator",
-      "Missing actuator identifier ('motor' or 'servo')."
-    );
-    return;
-  }
-
-  const JointProfile* joint = findJoint(motorId, servoKey);
-  if (joint == nullptr) {
+  const int idx = findJointIndex(motorId, servoKey);
+  if (idx < 0) {
     sendErrorResponse(
       400,
       "unknown_actuator",
@@ -203,7 +290,8 @@ void handleServoCommand(JsonObjectConst root) {
 
   const float angle = root["angle"].as<float>();
   if (angle < 0.0f || angle > 180.0f ||
-      angle < joint->minLimit || angle > joint->maxLimit) {
+      angle < JOINT_CONFIGS[idx].minAngle ||
+      angle > JOINT_CONFIGS[idx].maxAngle) {
     sendErrorResponse(
       400,
       "angle_out_of_limits",
@@ -212,7 +300,7 @@ void handleServoCommand(JsonObjectConst root) {
     return;
   }
 
-  int speed = 50;
+  int speed = DEFAULT_SPEED_PCT;
   if (!isValidSpeed(root["speed"], speed)) {
     sendErrorResponse(
       400,
@@ -221,23 +309,31 @@ void handleServoCommand(JsonObjectConst root) {
     );
     return;
   }
+  activeSpeedPercent = speed;
 
-  // Validated, but physical execution is disabled in Phase 2 dry-run.
+  if (!isHardwareConnected()) {
+    sendErrorResponse(
+      409,
+      "hardware_not_connected",
+      "Valid servo command parsed (dry-run only; hardware_connected=false).",
+      true
+    );
+    return;
+  }
+
+  const bool executed = writeJointSetpoint(idx, angle);
   StaticJsonDocument<384> doc;
-  doc["ok"] = false;
-  doc["dry_run"] = true;
-  doc["executed"] = false;
-  doc["error"] = "hardware_not_connected";
-  doc["message"] =
-      "Valid servo command parsed (dry-run only; no physical movement executed).";
-  doc["hardware_connected"] = HARDWARE_CONNECTED;
-  JsonObject validated = doc.createNestedObject("validated");
-  validated["type"] = "servo";
-  validated["motor"] = joint->motorId;
-  validated["servo"] = joint->jointKey;
-  validated["angle"] = angle;
-  validated["speed"] = speed;
-  sendJsonResponse(409, doc);
+  doc["ok"] = true;
+  doc["accepted"] = true;
+  doc["executed"] = executed;
+  doc["dry_run"] = false;
+  doc["type"] = "servo";
+  doc["motor"] = JOINT_CONFIGS[idx].motorId;
+  doc["servo"] = JOINT_CONFIGS[idx].jointKey;
+  doc["commanded_angle"] = angle;
+  doc["speed"] = speed;
+  doc["hardware_connected"] = isHardwareConnected();
+  sendJsonResponse(200, doc);
 }
 
 void handleJoystickCommand(JsonObjectConst root) {
@@ -275,7 +371,7 @@ void handleJoystickCommand(JsonObjectConst root) {
     return;
   }
 
-  int speed = 50;
+  int speed = DEFAULT_SPEED_PCT;
   if (!isValidSpeed(root["speed"], speed)) {
     sendErrorResponse(
       400,
@@ -284,21 +380,41 @@ void handleJoystickCommand(JsonObjectConst root) {
     );
     return;
   }
+  activeSpeedPercent = speed;
+
+  if (!isHardwareConnected()) {
+    sendErrorResponse(
+      409,
+      "hardware_not_connected",
+      "Valid joystick command parsed (dry-run only; hardware_connected=false).",
+      true
+    );
+    return;
+  }
+
+  // Map normalized [-1.0, 1.0] to calibrated Base (J1) & Shoulder (J2) spans.
+  const float baseHalf =
+      (JOINT_CONFIGS[0].maxAngle - JOINT_CONFIGS[0].minAngle) / 2.0f;
+  const float shoulderHalf =
+      (JOINT_CONFIGS[1].maxAngle - JOINT_CONFIGS[1].minAngle) / 2.0f;
+  const float baseAngle = JOINT_CONFIGS[0].safeStartupAngle + x * baseHalf;
+  const float shoulderAngle =
+      JOINT_CONFIGS[1].safeStartupAngle + y * shoulderHalf;
+
+  const bool okBase = writeJointSetpoint(0, baseAngle);
+  const bool okShoulder = writeJointSetpoint(1, shoulderAngle);
 
   StaticJsonDocument<384> doc;
-  doc["ok"] = false;
-  doc["dry_run"] = true;
-  doc["executed"] = false;
-  doc["error"] = "hardware_not_connected";
-  doc["message"] =
-      "Valid joystick command parsed (dry-run only; no physical movement executed).";
-  doc["hardware_connected"] = HARDWARE_CONNECTED;
-  JsonObject validated = doc.createNestedObject("validated");
-  validated["type"] = "joystick";
-  validated["x"] = x;
-  validated["y"] = y;
-  validated["speed"] = speed;
-  sendJsonResponse(409, doc);
+  doc["ok"] = true;
+  doc["accepted"] = true;
+  doc["executed"] = (okBase && okShoulder);
+  doc["dry_run"] = false;
+  doc["type"] = "joystick";
+  doc["commanded_base"] = baseAngle;
+  doc["commanded_shoulder"] = shoulderAngle;
+  doc["speed"] = speed;
+  doc["hardware_connected"] = isHardwareConnected();
+  sendJsonResponse(200, doc);
 }
 
 void handleGripperCommand(JsonObjectConst root) {
@@ -333,19 +449,36 @@ void handleGripperCommand(JsonObjectConst root) {
     return;
   }
 
+  if (!isHardwareConnected()) {
+    sendErrorResponse(
+      409,
+      "hardware_not_connected",
+      "Valid gripper command parsed (dry-run only; hardware_connected=false).",
+      true
+    );
+    return;
+  }
+
+  bool executed = false;
+  if (strcmp(action, "OPEN") == 0) {
+    executed = writeJointSetpoint(3, GRIPPER_OPEN_ANGLE);
+  } else if (strcmp(action, "CLOSE") == 0) {
+    executed = writeJointSetpoint(3, GRIPPER_CLOSE_ANGLE);
+  } else {
+    targetAngles[3] = commandedAngles[3];
+    executed = false;
+  }
+
   StaticJsonDocument<384> doc;
-  doc["ok"] = false;
-  doc["dry_run"] = true;
-  doc["executed"] = false;
-  doc["error"] = "hardware_not_connected";
-  doc["message"] =
-      "Valid gripper command parsed (dry-run only; no physical movement executed).";
-  doc["hardware_connected"] = HARDWARE_CONNECTED;
-  JsonObject validated = doc.createNestedObject("validated");
-  validated["type"] = "gripper";
-  validated["actuator"] = "G1";
-  validated["action"] = action;
-  sendJsonResponse(409, doc);
+  doc["ok"] = true;
+  doc["accepted"] = true;
+  doc["executed"] = executed;
+  doc["dry_run"] = false;
+  doc["type"] = "gripper";
+  doc["actuator"] = "G1";
+  doc["action"] = action;
+  doc["hardware_connected"] = isHardwareConnected();
+  sendJsonResponse(200, doc);
 }
 
 void handleControl() {
@@ -367,6 +500,8 @@ void handleControl() {
 
   if (strcmp(type, "emergency_stop") == 0) {
     handleEmergencyStopCommand();
+  } else if (strcmp(type, "clear_emergency_stop") == 0) {
+    handleClearEmergencyStopCommand();
   } else if (strcmp(type, "reset") == 0) {
     handleResetCommand();
   } else if (strcmp(type, "servo") == 0) {
@@ -379,7 +514,7 @@ void handleControl() {
     sendErrorResponse(
       400,
       "unknown_type",
-      "Unsupported command type. Allowed: servo, joystick, gripper, emergency_stop, reset."
+      "Unsupported command type. Allowed: servo, joystick, gripper, emergency_stop, clear_emergency_stop, reset."
     );
   }
 }
@@ -387,6 +522,9 @@ void handleControl() {
 void setup() {
   Serial.begin(115200);
   delay(100);
+
+  // Attach hardware ONLY if ENABLE_PHYSICAL_SERVOS is true and GPIOs are valid.
+  attachVerifiedHardwareIfEnabled();
 
   WiFi.mode(WIFI_AP);
   WiFi.softAPConfig(AP_IP, AP_GATEWAY, AP_SUBNET);
@@ -397,7 +535,7 @@ void setup() {
   server.on("/control", HTTP_POST, handleControl);
 
   server.begin();
-  Serial.println("Micro Robot ESP32 HTTP Server started (Phase 2 DRY-RUN ONLY).");
+  Serial.println("Micro Robot ESP32 HTTP Server started.");
 }
 
 void loop() {

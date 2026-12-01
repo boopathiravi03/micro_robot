@@ -18,6 +18,9 @@ class Esp32Status {
   final String mode;
   final int servoCount;
   final bool hardwareConnected;
+  final bool emergencyStopped;
+  final Map<String, double> angles;
+  final Map<String, double> targets;
 
   const Esp32Status({
     required this.device,
@@ -27,7 +30,21 @@ class Esp32Status {
     required this.mode,
     required this.servoCount,
     required this.hardwareConnected,
+    this.emergencyStopped = false,
+    this.angles = const {},
+    this.targets = const {},
   });
+
+  static Map<String, double> _parseDoubleMap(dynamic raw) {
+    if (raw is! Map) return const {};
+    final out = <String, double>{};
+    for (final entry in raw.entries) {
+      if (entry.key is String && entry.value is num) {
+        out[entry.key as String] = (entry.value as num).toDouble();
+      }
+    }
+    return Map.unmodifiable(out);
+  }
 
   factory Esp32Status.fromJson(Map<String, dynamic> json) {
     final device = json['device'];
@@ -37,6 +54,7 @@ class Esp32Status {
     final mode = json['mode'];
     final servoCount = json['servo_count'];
     final hardwareConnected = json['hardware_connected'];
+    final emergencyStopped = json['emergency_stopped'];
 
     if (device is! String ||
         device.trim().isEmpty ||
@@ -53,27 +71,47 @@ class Esp32Status {
       mode: mode is String ? mode.trim() : 'unknown',
       servoCount: servoCount is num ? servoCount.toInt() : 4,
       hardwareConnected: hardwareConnected is bool ? hardwareConnected : false,
+      emergencyStopped: emergencyStopped is bool ? emergencyStopped : false,
+      angles: _parseDoubleMap(json['angles']),
+      targets: _parseDoubleMap(json['targets']),
     );
   }
 }
 
 class CommandResult {
   final bool success;
+  final bool accepted;
+  final bool executed;
+  final bool dryRun;
+  final String? errorCode;
   final String message;
 
-  const CommandResult({required this.success, required this.message});
+  const CommandResult({
+    required this.success,
+    this.accepted = false,
+    this.executed = false,
+    this.dryRun = false,
+    this.errorCode,
+    required this.message,
+  });
 }
 
 void showCommandFeedback(BuildContext context, CommandResult result) {
   if (!context.mounted) return;
+  final isDryRunInfo = result.success && result.dryRun && !result.executed;
+  final displayMessage = isDryRunInfo
+      ? '${result.message} (Dry-run only · no physical motion)'
+      : result.message;
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(
       SnackBar(
-        content: Text(result.message),
-        backgroundColor: result.success
-            ? Colors.green.shade800
-            : Colors.red.shade800,
+        content: Text(displayMessage),
+        backgroundColor: !result.success
+            ? Colors.red.shade800
+            : isDryRunInfo
+            ? Colors.blueGrey.shade800
+            : Colors.green.shade800,
       ),
     );
 }
@@ -234,6 +272,9 @@ class Esp32Service extends ChangeNotifier {
     if (!connected) {
       return const CommandResult(
         success: false,
+        accepted: false,
+        executed: false,
+        errorCode: 'not_connected',
         message: 'ESP32 is not connected.',
       );
     }
@@ -252,34 +293,100 @@ class Esp32Service extends ChangeNotifier {
           )
           .timeout(const Duration(seconds: 3));
 
+      Map<String, dynamic>? bodyJson;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          bodyJson = decoded;
+        }
+      } catch (_) {
+        // Non-JSON responses (e.g. plain-text 'ok' in unit mocks) are handled below.
+      }
+
       if (response.statusCode == 200) {
-        errorMessage = null;
-        return const CommandResult(
-          success: true,
-          message: 'Command confirmed by ESP32.',
+        final ok = bodyJson == null ? true : (bodyJson['ok'] as bool? ?? true);
+        final accepted = bodyJson?['accepted'] as bool? ?? ok;
+        final executed = bodyJson?['executed'] as bool? ?? false;
+        final dryRun =
+            bodyJson?['dry_run'] as bool? ??
+            ((bodyJson?['hardware_connected'] as bool?) == false);
+        final msg =
+            bodyJson?['message'] as String? ??
+            (ok ? 'Command accepted by ESP32.' : 'Command rejected by ESP32.');
+
+        errorMessage = ok ? null : msg;
+        return CommandResult(
+          success: ok,
+          accepted: accepted,
+          executed: executed,
+          dryRun: dryRun,
+          errorCode: ok ? null : bodyJson['error'] as String?,
+          message: msg,
+        );
+      }
+
+      // Structured 4xx protocol/safety rejections mean the ESP32 IS still reachable;
+      // do not mark the device disconnected for dry-run, E-stop, or validation errors.
+      if (response.statusCode >= 400 && response.statusCode < 500) {
+        final errCode =
+            bodyJson?['error'] as String? ?? 'http_${response.statusCode}';
+        final msg =
+            bodyJson?['message'] as String? ??
+            'ESP32 rejected command (status ${response.statusCode}).';
+        final dryRun = bodyJson?['dry_run'] as bool? ?? false;
+        errorMessage = msg;
+        return CommandResult(
+          success: false,
+          accepted: bodyJson?['accepted'] as bool? ?? false,
+          executed: bodyJson?['executed'] as bool? ?? false,
+          dryRun: dryRun,
+          errorCode: errCode,
+          message: msg,
         );
       }
 
       connected = false;
       errorMessage =
           'ESP32 returned status ${response.statusCode}. Connection lost.';
-      return CommandResult(success: false, message: errorMessage!);
+      return CommandResult(
+        success: false,
+        accepted: false,
+        executed: false,
+        errorCode: 'http_${response.statusCode}',
+        message: errorMessage!,
+      );
     } on TimeoutException {
       connected = false;
       errorMessage = 'Command timed out. Check Wi-Fi and ESP32.';
-      return CommandResult(success: false, message: errorMessage!);
+      return CommandResult(
+        success: false,
+        errorCode: 'timeout',
+        message: errorMessage!,
+      );
     } on SocketException {
       connected = false;
       errorMessage = 'Could not reach ESP32. Connection lost.';
-      return CommandResult(success: false, message: errorMessage!);
+      return CommandResult(
+        success: false,
+        errorCode: 'socket_error',
+        message: errorMessage!,
+      );
     } on http.ClientException {
       connected = false;
       errorMessage = 'HTTP communication error. Connection lost.';
-      return CommandResult(success: false, message: errorMessage!);
+      return CommandResult(
+        success: false,
+        errorCode: 'client_error',
+        message: errorMessage!,
+      );
     } catch (_) {
       connected = false;
       errorMessage = 'Command failed. Check ESP32 connection.';
-      return CommandResult(success: false, message: errorMessage!);
+      return CommandResult(
+        success: false,
+        errorCode: 'unknown_error',
+        message: errorMessage!,
+      );
     } finally {
       sendingCommand = false;
       notifyListeners();

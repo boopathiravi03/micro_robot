@@ -426,10 +426,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         final st = esp32.lastStatus;
         final hwText = (st?.hardwareConnected ?? false)
             ? 'Servos connected'
-            : 'Servos not connected';
+            : 'Dry-run / Communication only (Servos not connected)';
         statusTitle = 'ESP32 Connected';
         statusSubtitle =
-            'IP: ${st?.ip ?? esp32.ipAddress} · ${st?.device ?? "Micro Robot ESP32"} · $hwText';
+            'IP: ${st?.ip ?? esp32.ipAddress} · Wi-Fi: ${st?.wifi ?? "connected"} · $hwText';
         statusIcon = Icons.wifi;
         statusColor = Colors.green;
       case Esp32ConnectionState.error:

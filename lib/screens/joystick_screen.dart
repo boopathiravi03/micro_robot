@@ -54,6 +54,12 @@ class _JoystickScreenState extends State<JoystickScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
       _stopElbowHold();
+      if (mounted && (baseX != 0 || shoulderY != 0)) {
+        setState(() {
+          baseX = 0;
+          shoulderY = 0;
+        });
+      }
     }
   }
 
