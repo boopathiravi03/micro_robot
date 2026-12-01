@@ -40,6 +40,7 @@ dependencies:
   shared_preferences: ^2.5.6
   google_fonts: ^8.2.1
   lucide_icons: ^0.257.0
+  video_player: ^2.14.1
 
 dev_dependencies:
   flutter_test:
@@ -62,6 +63,8 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  assets:
+    - assets/videos/intro_robot.mp4
 
   # To add assets to your application, add an assets section, like this:
   # assets:

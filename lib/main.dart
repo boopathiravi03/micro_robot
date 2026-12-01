@@ -3,10 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'providers/robot_provider.dart';
 import 'screens/diagnostics_screen.dart';
+import 'screens/intro_screen.dart';
 import 'screens/joystick_screen.dart';
 import 'screens/presets_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/esp32_service.dart';
+import 'services/present_service.dart';
 
 void main() {
   runApp(
@@ -14,6 +16,7 @@ void main() {
       providers: [
         ChangeNotifierProvider(create: (_) => RobotProvider()),
         ChangeNotifierProvider(create: (_) => Esp32Service()),
+        ChangeNotifierProvider(create: (_) => PresentService()),
       ],
       child: const MicroRobotApp(),
     ),
@@ -26,7 +29,9 @@ const Color blue = Color(0xFF38BDF8);
 const Color muted = Color(0xFF94A3B8);
 
 class MicroRobotApp extends StatelessWidget {
-  const MicroRobotApp({super.key});
+  final bool showIntro;
+
+  const MicroRobotApp({super.key, this.showIntro = true});
 
   @override
   Widget build(BuildContext context) {
@@ -42,7 +47,7 @@ class MicroRobotApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const MainScreen(),
+      home: showIntro ? const IntroScreen() : const MainScreen(),
     );
   }
 }
@@ -72,7 +77,6 @@ class _MainScreenState extends State<MainScreen> {
     final List<Widget> screens = [
       DashboardScreen(onNavigate: _selectTab),
       JoystickScreen(onExit: () => _selectTab(0)),
-      const DiagnosticsScreen(),
       const SettingsScreen(),
       const PresetsScreen(),
     ];
@@ -98,12 +102,8 @@ class _MainScreenState extends State<MainScreen> {
                   label: 'Control',
                 ),
                 NavigationDestination(
-                  icon: Icon(Icons.health_and_safety_outlined),
-                  selectedIcon: Icon(Icons.health_and_safety),
-                  label: 'Diagnostics',
-                ),
-                NavigationDestination(
                   icon: Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(Icons.settings),
                   label: 'Settings',
                 ),
                 NavigationDestination(
@@ -117,10 +117,270 @@ class _MainScreenState extends State<MainScreen> {
   }
 }
 
-class DashboardScreen extends StatelessWidget {
+enum EngineInitStatus {
+  ready('READY', Colors.greenAccent),
+  warning('WARNING', Colors.orange),
+  failed('FAILED', Colors.redAccent);
+
+  final String label;
+  final Color color;
+  const EngineInitStatus(this.label, this.color);
+}
+
+class DashboardScreen extends StatefulWidget {
   final ValueChanged<int> onNavigate;
 
   const DashboardScreen({super.key, required this.onNavigate});
+
+  @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  bool _startingEngine = false;
+  bool _engineButtonPressed = false;
+  EngineInitStatus? _lastEngineStatus;
+  String? _lastEngineMessage;
+
+  Future<void> _runStartEngine(RobotProvider robot, Esp32Service esp32) async {
+    if (_startingEngine) return;
+    setState(() => _startingEngine = true);
+
+    // Short non-blocking animation delay; never moves servos or sends /control.
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    if (!mounted) return;
+
+    final checks = <DiagnosticCheckItem>[
+      DiagnosticCheckItem(
+        title: '1. ESP32 connection',
+        status: esp32.connected
+            ? DiagnosticStatus.pass
+            : esp32.connectionState == Esp32ConnectionState.error
+            ? DiagnosticStatus.fail
+            : DiagnosticStatus.warning,
+        detail: esp32.connected
+            ? 'Connected to ${esp32.ipAddress}.'
+            : esp32.errorMessage ??
+                  'ESP32 offline (${esp32.ipAddress}). Connect in Settings.',
+      ),
+      DiagnosticCheckItem(
+        title: '2. HTTP communication',
+        status: esp32.connected
+            ? DiagnosticStatus.pass
+            : DiagnosticStatus.warning,
+        detail: esp32.connected
+            ? 'HTTP /status endpoint reachable.'
+            : 'Skipped live HTTP command check while ESP32 is offline.',
+      ),
+      DiagnosticCheckItem(
+        title: '3. Servo controller communication',
+        status:
+            (esp32.connected && (esp32.lastStatus?.hardwareConnected ?? false))
+            ? DiagnosticStatus.pass
+            : DiagnosticStatus.notTested,
+        detail: esp32.connected && esp32.lastStatus != null
+            ? (esp32.lastStatus!.hardwareConnected
+                  ? 'Hardware servos connected (${esp32.lastStatus!.servoCount} channels).'
+                  : 'ESP32 online, but hardware_connected=false (servos not connected).')
+            : 'Physical servo feedback sensors not present; no automatic motion performed.',
+      ),
+      DiagnosticCheckItem(
+        title: '4. Four actuator channel configuration',
+        status: DiagnosticStatus.pass,
+        detail:
+            'Configured 4 actuators: J1 Base (MG996R), J2 Shoulder (MG996R), J3 Elbow (MG996R), G1 Gripper (MG90S).',
+      ),
+      DiagnosticCheckItem(
+        title: '5. Saved calibration configuration',
+        status: robot.isFullyCalibrated
+            ? DiagnosticStatus.pass
+            : DiagnosticStatus.warning,
+        detail: '${robot.calibratedJointCount}/4 actuators verified.',
+      ),
+      DiagnosticCheckItem(
+        title: '6. Emergency Stop state',
+        status: robot.emergencyStopped
+            ? DiagnosticStatus.fail
+            : DiagnosticStatus.pass,
+        detail: robot.emergencyStopped
+            ? 'Software Emergency Stop is ACTIVE. Movement is locked until resumed.'
+            : 'Software Emergency Stop is ready.',
+      ),
+      DiagnosticCheckItem(
+        title: '7. Operating mode & safety restrictions',
+        status: robot.isDemoMode
+            ? DiagnosticStatus.warning
+            : DiagnosticStatus.pass,
+        detail: switch (robot.mode) {
+          RobotMode.demo =>
+            'Demo Mode active: simulated preview only; physical movement commands blocked.',
+          RobotMode.manual =>
+            'Manual Mode active: hardware movement gated by connection, calibration, and E-Stop.',
+          RobotMode.preset =>
+            'Preset Mode active: joysticks locked; presets gated by limits and calibration.',
+        },
+      ),
+    ];
+
+    final EngineInitStatus finalStatus;
+    final String summaryMessage;
+
+    if (robot.emergencyStopped ||
+        (!esp32.connected && !robot.isDemoMode) ||
+        esp32.connectionState == Esp32ConnectionState.error) {
+      finalStatus = EngineInitStatus.failed;
+      summaryMessage = robot.emergencyStopped
+          ? 'FAILED: Emergency Stop is active. Resume controls before operating.'
+          : 'FAILED: ESP32 is not connected. Connect in Settings before hardware movement.';
+    } else if (!robot.isFullyCalibrated || robot.isDemoMode) {
+      finalStatus = EngineInitStatus.warning;
+      summaryMessage = !robot.isFullyCalibrated
+          ? 'WARNING: Calibration incomplete (${robot.calibratedJointCount}/4 verified). Complete calibration before physical movement.'
+          : 'WARNING: Demo Mode active. Simulated preview only; switch to Manual/Preset for hardware.';
+    } else {
+      finalStatus = EngineInitStatus.ready;
+      summaryMessage =
+          'READY: All system checks and safety prerequisites passed.';
+    }
+
+    setState(() {
+      _startingEngine = false;
+      _lastEngineStatus = finalStatus;
+      _lastEngineMessage = summaryMessage;
+    });
+
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: panel,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(color: finalStatus.color.withValues(alpha: 0.5)),
+          ),
+          title: Row(
+            children: [
+              Icon(
+                finalStatus == EngineInitStatus.ready
+                    ? Icons.check_circle
+                    : finalStatus == EngineInitStatus.warning
+                    ? Icons.warning_amber_rounded
+                    : Icons.error_outline,
+                color: finalStatus.color,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'ROBOT CHECK · ${finalStatus.label}',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: finalStatus.color,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    summaryMessage,
+                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  ),
+                  const SizedBox(height: 12),
+                  ...checks.map((c) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: c.status.color.withValues(alpha: 0.15),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              c.status.label,
+                              style: TextStyle(
+                                color: c.status.color,
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  c.title,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                Text(
+                                  c.detail,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: muted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Close'),
+            ),
+            if (finalStatus == EngineInitStatus.ready)
+              ElevatedButton(
+                onPressed: () {
+                  Navigator.pop(dialogContext);
+                  widget.onNavigate(1);
+                },
+                child: const Text('Enter Control'),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _openAdvancedCalibration() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(
+            backgroundColor: bg,
+            title: const Text('Calibration & Diagnostics'),
+          ),
+          body: const DiagnosticsScreen(),
+        ),
+      ),
+    );
+  }
 
   Widget heading(String title, String subtitle) {
     return Column(
@@ -136,6 +396,13 @@ class DashboardScreen extends StatelessWidget {
     );
   }
 
+  String _formatTimestamp(DateTime dt) {
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    final s = dt.second.toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+
   @override
   Widget build(BuildContext context) {
     final esp32 = context.watch<Esp32Service>();
@@ -145,6 +412,9 @@ class DashboardScreen extends StatelessWidget {
     final String statusSubtitle;
     final IconData statusIcon;
     final Color statusColor;
+    final String? lastConnectedLabel = esp32.lastConnectedAt != null
+        ? 'Last connected: ${_formatTimestamp(esp32.lastConnectedAt!)}'
+        : null;
 
     switch (esp32.connectionState) {
       case Esp32ConnectionState.connecting:
@@ -153,8 +423,13 @@ class DashboardScreen extends StatelessWidget {
         statusIcon = Icons.sync;
         statusColor = blue;
       case Esp32ConnectionState.connected:
+        final st = esp32.lastStatus;
+        final hwText = (st?.hardwareConnected ?? false)
+            ? 'Servos connected'
+            : 'Servos not connected';
         statusTitle = 'ESP32 Connected';
-        statusSubtitle = 'IP: ${esp32.ipAddress} · Ready for commands';
+        statusSubtitle =
+            'IP: ${st?.ip ?? esp32.ipAddress} · ${st?.device ?? "Micro Robot ESP32"} · $hwText';
         statusIcon = Icons.wifi;
         statusColor = Colors.green;
       case Esp32ConnectionState.error:
@@ -190,7 +465,7 @@ class DashboardScreen extends StatelessWidget {
         : !esp32.connected
         ? 'ESP32 Disconnected'
         : !robot.isFullyCalibrated
-        ? 'Not calibrated (${robot.calibratedJointCount}/5)'
+        ? 'Not calibrated (${robot.calibratedJointCount}/4)'
         : 'All safety checks passed';
 
     final armStatusSubtitle = robot.emergencyStopped
@@ -258,7 +533,7 @@ class DashboardScreen extends StatelessWidget {
           const SizedBox(height: 24),
 
           InkWell(
-            onTap: () => onNavigate(3),
+            onTap: () => widget.onNavigate(2),
             borderRadius: BorderRadius.circular(20),
             child: Container(
               padding: const EdgeInsets.all(18),
@@ -284,8 +559,24 @@ class DashboardScreen extends StatelessWidget {
                           statusSubtitle,
                           style: const TextStyle(color: muted, fontSize: 12),
                         ),
+                        if (lastConnectedLabel != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            lastConnectedLabel,
+                            style: const TextStyle(
+                              color: Colors.white54,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
+                  ),
+                  IconButton(
+                    key: const ValueKey('dashboard_reconnect_button'),
+                    tooltip: 'Test / Reconnect ESP32',
+                    onPressed: esp32.loading ? null : () => esp32.reconnect(),
+                    icon: const Icon(Icons.refresh, color: blue),
                   ),
                   const Icon(Icons.chevron_right, color: muted),
                 ],
@@ -299,7 +590,7 @@ class DashboardScreen extends StatelessWidget {
             children: [
               Expanded(
                 child: InkWell(
-                  onTap: () => onNavigate(3),
+                  onTap: () => widget.onNavigate(2),
                   borderRadius: BorderRadius.circular(16),
                   child: Container(
                     padding: const EdgeInsets.all(14),
@@ -346,7 +637,7 @@ class DashboardScreen extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(
                 child: InkWell(
-                  onTap: () => onNavigate(1),
+                  onTap: () => widget.onNavigate(1),
                   borderRadius: BorderRadius.circular(16),
                   child: Container(
                     padding: const EdgeInsets.all(14),
@@ -406,7 +697,7 @@ class DashboardScreen extends StatelessWidget {
             children: [
               Expanded(
                 child: InkWell(
-                  onTap: () => onNavigate(2),
+                  onTap: _openAdvancedCalibration,
                   borderRadius: BorderRadius.circular(16),
                   child: Container(
                     padding: const EdgeInsets.all(14),
@@ -551,7 +842,153 @@ class DashboardScreen extends StatelessWidget {
             ),
           ),
 
-          const SizedBox(height: 25),
+          const SizedBox(height: 20),
+
+          // START ROBOT BUTTON
+          GestureDetector(
+            onTapDown: (_) => setState(() => _engineButtonPressed = true),
+            onTapUp: (_) => setState(() => _engineButtonPressed = false),
+            onTapCancel: () => setState(() => _engineButtonPressed = false),
+            child: AnimatedScale(
+              scale: _engineButtonPressed ? 0.98 : 1.0,
+              duration: const Duration(milliseconds: 90),
+              child: Container(
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: _startingEngine
+                        ? [
+                            blue.withValues(alpha: 0.25),
+                            const Color(0xFF0F1D33),
+                          ]
+                        : [
+                            blue.withValues(alpha: 0.22),
+                            const Color(0xFF0E1B30),
+                          ],
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: blue.withValues(alpha: _startingEngine ? 0.45 : 0.8),
+                    width: 1.6,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: blue.withValues(
+                        alpha: _startingEngine ? 0.12 : 0.26,
+                      ),
+                      blurRadius: 16,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    key: const ValueKey('start_robot_button'),
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: _startingEngine
+                        ? null
+                        : () => _runStartEngine(robot, esp32),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 18,
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: blue.withValues(alpha: 0.18),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: blue.withValues(alpha: 0.6),
+                              ),
+                            ),
+                            child: _startingEngine
+                                ? const SizedBox(
+                                    width: 28,
+                                    height: 28,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.5,
+                                      color: blue,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.power_settings_new,
+                                    color: blue,
+                                    size: 28,
+                                  ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _startingEngine
+                                      ? 'INITIALIZING...'
+                                      : 'START ROBOT',
+                                  style: const TextStyle(
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 1.8,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                const Text(
+                                  'SYSTEM CHECK & INITIALIZATION',
+                                  style: TextStyle(
+                                    color: blue,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 1.1,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(
+                            Icons.chevron_right,
+                            color: blue,
+                            size: 26,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+          if (_lastEngineStatus != null && _lastEngineMessage != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: _lastEngineStatus!.color.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: _lastEngineStatus!.color.withValues(alpha: 0.4),
+                ),
+              ),
+              child: Text(
+                _lastEngineMessage!,
+                style: TextStyle(
+                  color: _lastEngineStatus!.color,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 24),
 
           heading('Quick Controls', 'Access your robot functions'),
           const SizedBox(height: 14),
@@ -561,18 +998,18 @@ class DashboardScreen extends StatelessWidget {
               Expanded(
                 child: QuickCard(
                   icon: Icons.gamepad,
-                  title: 'Joystick',
-                  subtitle: 'Movement',
-                  onTap: () => onNavigate(1),
+                  title: 'Control',
+                  subtitle: 'Joystick & elbow',
+                  onTap: () => widget.onNavigate(1),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: QuickCard(
-                  icon: Icons.health_and_safety_outlined,
-                  title: 'Diagnostics',
-                  subtitle: 'Checks & calibration',
-                  onTap: () => onNavigate(2),
+                  icon: Icons.tune,
+                  title: 'Calibration',
+                  subtitle: 'Advanced setup',
+                  onTap: _openAdvancedCalibration,
                 ),
               ),
             ],
@@ -587,16 +1024,16 @@ class DashboardScreen extends StatelessWidget {
                   icon: Icons.bookmark_outline,
                   title: 'Presets',
                   subtitle: 'Saved positions',
-                  onTap: () => onNavigate(4),
+                  onTap: () => widget.onNavigate(3),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: QuickCard(
                   icon: Icons.wifi,
-                  title: 'Connection',
-                  subtitle: 'ESP32 setup',
-                  onTap: () => onNavigate(3),
+                  title: 'Settings',
+                  subtitle: 'ESP32 & modes',
+                  onTap: () => widget.onNavigate(2),
                 ),
               ),
             ],

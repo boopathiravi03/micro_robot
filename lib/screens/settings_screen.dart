@@ -36,7 +36,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> connectRobot() async {
+  String _formatTimestamp(DateTime dt) {
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    final s = dt.second.toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+
+  Future<void> connectRobot({bool isTest = false}) async {
     final service = context.read<Esp32Service>();
 
     final saved = await service.updateIpAddress(ipController.text);
@@ -50,15 +57,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
-    await service.connect();
+    final ok = isTest
+        ? await service.testConnection()
+        : await service.connect();
 
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          service.connected
-              ? 'ESP32 connected successfully!'
+          ok
+              ? (isTest
+                    ? 'ESP32 /status check succeeded!'
+                    : 'ESP32 connected successfully!')
               : service.errorMessage ?? 'Connection failed.',
         ),
       ),
@@ -121,25 +132,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Column(
                 children: [
                   Icon(
-                    service.loading
-                        ? Icons.sync
-                        : service.connected
-                        ? Icons.wifi
-                        : Icons.wifi_off,
+                    switch (service.connectionState) {
+                      Esp32ConnectionState.connecting => Icons.sync,
+                      Esp32ConnectionState.connected => Icons.wifi,
+                      Esp32ConnectionState.error => Icons.error_outline,
+                      Esp32ConnectionState.disconnected => Icons.wifi_off,
+                    },
                     size: 54,
-                    color: service.connected
-                        ? Colors.green
-                        : service.loading
-                        ? _settingsBlue
-                        : Colors.orange,
+                    color: switch (service.connectionState) {
+                      Esp32ConnectionState.connecting => _settingsBlue,
+                      Esp32ConnectionState.connected => Colors.green,
+                      Esp32ConnectionState.error => Colors.redAccent,
+                      Esp32ConnectionState.disconnected => Colors.orange,
+                    },
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    service.loading
-                        ? 'Connecting...'
-                        : service.connected
-                        ? 'Connected'
-                        : 'Disconnected',
+                    switch (service.connectionState) {
+                      Esp32ConnectionState.connecting => 'Connecting...',
+                      Esp32ConnectionState.connected => 'Connected',
+                      Esp32ConnectionState.error => 'Connection Error',
+                      Esp32ConnectionState.disconnected => 'Disconnected',
+                    },
                     style: const TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
@@ -147,13 +161,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    service.connected
-                        ? 'ESP32 is responding at ${service.ipAddress}'
-                        : service.loading
-                        ? 'Checking ESP32 /status endpoint'
-                        : 'Waiting for ESP32 connection',
+                    switch (service.connectionState) {
+                      Esp32ConnectionState.connecting =>
+                        'Checking ${service.baseUrl}/status',
+                      Esp32ConnectionState.connected =>
+                        '${service.lastStatus?.device ?? "ESP32"} at ${service.lastStatus?.ip ?? service.ipAddress}',
+                      Esp32ConnectionState.error =>
+                        'Failed to reach ${service.baseUrl}',
+                      Esp32ConnectionState.disconnected =>
+                        'Waiting for ESP32 connection (${service.ipAddress})',
+                    },
+                    textAlign: TextAlign.center,
                     style: const TextStyle(color: _settingsMuted, fontSize: 13),
                   ),
+                  if (service.lastStatus != null && service.connected) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Wi-Fi: ${service.lastStatus!.wifi} · Mode: ${service.lastStatus!.mode} · Servos: ${service.lastStatus!.hardwareConnected ? "Connected" : "Not connected"} (${service.lastStatus!.servoCount} ch)',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                  if (service.lastConnectedAt != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Last successful connection: ${_formatTimestamp(service.lastConnectedAt!)}',
+                      style: const TextStyle(
+                        color: Colors.white54,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
                   if (service.errorMessage != null) ...[
                     const SizedBox(height: 10),
                     Text(
@@ -181,7 +222,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Planned ESP32 Wi-Fi AP Configuration',
+                    'ESP32 Wi-Fi AP Configuration',
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                   ),
                   SizedBox(height: 8),
@@ -193,8 +234,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   SizedBox(height: 4),
                   Text(
-                    'Default IP: 192.168.4.1',
+                    'Server URL: http://192.168.4.1 (Port 80)',
                     style: TextStyle(fontSize: 12),
+                  ),
+                  SizedBox(height: 6),
+                  Text(
+                    'Note: MicroRobot AP has no internet; Android requests to 192.168.4.1 are bound to Wi-Fi.',
+                    style: TextStyle(fontSize: 11, color: _settingsMuted),
                   ),
                 ],
               ),
@@ -222,7 +268,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               width: double.infinity,
               height: 50,
               child: ElevatedButton.icon(
-                onPressed: service.loading ? null : connectRobot,
+                onPressed: service.loading ? null : () => connectRobot(),
                 icon: service.loading
                     ? const SizedBox(
                         width: 18,
@@ -231,8 +277,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       )
                     : const Icon(Icons.wifi),
                 label: Text(
-                  service.loading ? 'Connecting...' : 'Connect to ESP32',
+                  service.loading
+                      ? 'Connecting...'
+                      : service.connected ||
+                            service.connectionState ==
+                                Esp32ConnectionState.error
+                      ? 'Reconnect to ESP32'
+                      : 'Connect to ESP32',
                 ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                key: const ValueKey('settings_test_connection_button'),
+                onPressed: service.loading
+                    ? null
+                    : () => connectRobot(isTest: true),
+                icon: const Icon(Icons.network_check),
+                label: const Text('Test Connection (/status)'),
               ),
             ),
             if (service.connected) ...[

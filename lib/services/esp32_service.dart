@@ -2,11 +2,60 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 enum Esp32ConnectionState { disconnected, connecting, connected, error }
+
+class Esp32Status {
+  final String device;
+  final String status;
+  final String wifi;
+  final String ip;
+  final String mode;
+  final int servoCount;
+  final bool hardwareConnected;
+
+  const Esp32Status({
+    required this.device,
+    required this.status,
+    required this.wifi,
+    required this.ip,
+    required this.mode,
+    required this.servoCount,
+    required this.hardwareConnected,
+  });
+
+  factory Esp32Status.fromJson(Map<String, dynamic> json) {
+    final device = json['device'];
+    final status = json['status'];
+    final wifi = json['wifi'];
+    final ip = json['ip'];
+    final mode = json['mode'];
+    final servoCount = json['servo_count'];
+    final hardwareConnected = json['hardware_connected'];
+
+    if (device is! String ||
+        device.trim().isEmpty ||
+        status is! String ||
+        status.trim().isEmpty) {
+      throw const FormatException('Missing required ESP32 device or status.');
+    }
+
+    return Esp32Status(
+      device: device.trim(),
+      status: status.trim(),
+      wifi: wifi is String ? wifi.trim() : 'unknown',
+      ip: ip is String ? ip.trim() : Esp32Service.defaultIp,
+      mode: mode is String ? mode.trim() : 'unknown',
+      servoCount: servoCount is num ? servoCount.toInt() : 4,
+      hardwareConnected: hardwareConnected is bool ? hardwareConnected : false,
+    );
+  }
+}
 
 class CommandResult {
   final bool success;
@@ -31,7 +80,11 @@ void showCommandFeedback(BuildContext context, CommandResult result) {
 
 class Esp32Service extends ChangeNotifier {
   static const String defaultIp = '192.168.4.1';
+  static const String expectedDeviceName = 'Micro Robot ESP32';
   static const String _ipKey = 'micro_robot_esp32_ip';
+  static const MethodChannel _networkChannel = MethodChannel(
+    'micro_robot/network',
+  );
 
   final http.Client _client;
 
@@ -40,6 +93,8 @@ class Esp32Service extends ChangeNotifier {
   bool loading = false;
   bool sendingCommand = false;
   String? errorMessage;
+  Esp32Status? lastStatus;
+  DateTime? lastConnectedAt;
 
   String get baseUrl => 'http://$ipAddress';
 
@@ -60,6 +115,28 @@ class Esp32Service extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _bindWifiNetworkIfAndroid() async {
+    if (kIsWeb) return;
+    try {
+      if (Platform.isAndroid) {
+        await _networkChannel.invokeMethod<bool>('bindWifiNetwork');
+      }
+    } catch (_) {
+      // Safe no-op when platform channel is unavailable (e.g. unit tests).
+    }
+  }
+
+  Future<void> _unbindWifiNetworkIfAndroid() async {
+    if (kIsWeb) return;
+    try {
+      if (Platform.isAndroid) {
+        await _networkChannel.invokeMethod<bool>('unbindNetwork');
+      }
+    } catch (_) {
+      // Safe no-op when platform channel is unavailable.
+    }
+  }
+
   Future<bool> updateIpAddress(String value) async {
     final newIp = value.trim();
     final parsed = InternetAddress.tryParse(newIp);
@@ -73,6 +150,7 @@ class Esp32Service extends ChangeNotifier {
     ipAddress = newIp;
     connected = false;
     errorMessage = null;
+    lastStatus = null;
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_ipKey, newIp);
@@ -88,23 +166,47 @@ class Esp32Service extends ChangeNotifier {
     notifyListeners();
 
     try {
+      await _bindWifiNetworkIfAndroid();
+
       final response = await _client
           .get(Uri.parse('$baseUrl/status'))
           .timeout(const Duration(seconds: 4));
 
-      if (response.statusCode == 200) {
-        connected = true;
-        errorMessage = null;
-        return true;
+      if (response.statusCode != 200) {
+        errorMessage = 'ESP32 responded with status ${response.statusCode}.';
+        return false;
       }
 
-      errorMessage = 'ESP32 responded with status ${response.statusCode}.';
-      return false;
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        errorMessage = 'Malformed status response from ESP32.';
+        return false;
+      }
+
+      final parsedStatus = Esp32Status.fromJson(decoded);
+      if (parsedStatus.device != expectedDeviceName ||
+          parsedStatus.status.toLowerCase() != 'online') {
+        errorMessage =
+            'Unexpected ESP32 device (${parsedStatus.device}) or status (${parsedStatus.status}).';
+        return false;
+      }
+
+      lastStatus = parsedStatus;
+      lastConnectedAt = DateTime.now();
+      connected = true;
+      errorMessage = null;
+      return true;
     } on TimeoutException {
       errorMessage = 'Connection timed out. Check Wi-Fi and ESP32.';
       return false;
     } on SocketException {
       errorMessage = 'Could not reach ESP32. Check your Wi-Fi connection.';
+      return false;
+    } on http.ClientException {
+      errorMessage = 'HTTP communication error with ESP32.';
+      return false;
+    } on FormatException {
+      errorMessage = 'Malformed status response from ESP32.';
       return false;
     } catch (_) {
       errorMessage = 'Unable to connect. Check the IP address and ESP32.';
@@ -115,9 +217,16 @@ class Esp32Service extends ChangeNotifier {
     }
   }
 
+  /// Safe connection test using GET /status only (never sends motor commands).
+  Future<bool> testConnection() => connect();
+
+  /// Reconnects safely using GET /status only.
+  Future<bool> reconnect() => connect();
+
   void disconnect() {
     connected = false;
     errorMessage = null;
+    unawaited(_unbindWifiNetworkIfAndroid());
     notifyListeners();
   }
 
@@ -133,6 +242,8 @@ class Esp32Service extends ChangeNotifier {
     notifyListeners();
 
     try {
+      await _bindWifiNetworkIfAndroid();
+
       final response = await _client
           .post(
             Uri.parse('$baseUrl/control'),
@@ -160,6 +271,10 @@ class Esp32Service extends ChangeNotifier {
     } on SocketException {
       connected = false;
       errorMessage = 'Could not reach ESP32. Connection lost.';
+      return CommandResult(success: false, message: errorMessage!);
+    } on http.ClientException {
+      connected = false;
+      errorMessage = 'HTTP communication error. Connection lost.';
       return CommandResult(success: false, message: errorMessage!);
     } catch (_) {
       connected = false;

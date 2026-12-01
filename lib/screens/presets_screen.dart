@@ -1,76 +1,61 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../models/servo_model.dart';
+
+import '../models/present_model.dart';
 import '../providers/robot_provider.dart';
 import '../services/esp32_service.dart';
+import '../services/present_service.dart';
 
 const Color presetPanel = Color(0xFF151F30);
 const Color presetBlue = Color(0xFF38BDF8);
+const Color presetMuted = Color(0xFF94A3B8);
 
 class PresetsScreen extends StatelessWidget {
   const PresetsScreen({super.key});
 
-  Future<void> _showSaveDialog(BuildContext context) async {
-    final controller = TextEditingController();
-
-    final name = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: presetPanel,
-        title: const Text('Save Custom Position'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: 24,
-          decoration: const InputDecoration(hintText: 'Enter preset name'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              final value = controller.text.trim();
-              if (value.isNotEmpty) {
-                Navigator.pop(dialogContext, value);
-              }
-            },
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-
-    controller.dispose();
-
-    if (name == null || !context.mounted) return;
-
-    await context.read<RobotProvider>().saveCustomPreset(name);
-
-    if (!context.mounted) return;
-
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text('$name saved successfully')));
+  String _formatDuration(int ms) {
+    if (ms < 1000) return '${ms}ms';
+    return '${(ms / 1000).toStringAsFixed(1)}s';
   }
 
-  Future<void> _confirmDelete(BuildContext context, RobotPreset preset) async {
+  Future<void> _showRenameDialog(
+    BuildContext context,
+    PresentService presentService,
+    RobotPresent present,
+  ) async {
+    final savedName = await showDialog<String>(
+      context: context,
+      builder: (_) => _RenamePresentDialog(initialName: present.name),
+    );
+    if (savedName == null || !context.mounted) return;
+    final ok = await presentService.renamePresent(present.id, savedName);
+    if (ok && context.mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('Renamed to $savedName')));
+    }
+  }
+
+  Future<void> _confirmDelete(
+    BuildContext context,
+    PresentService presentService,
+    RobotPresent present,
+  ) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: presetPanel,
-        title: const Text('Delete Preset?'),
-        content: Text('Delete "${preset.name}"?'),
+        title: const Text('Delete PRESENT?'),
+        content: Text('Delete "${present.name}"?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
+            child: const Text('CANCEL'),
           ),
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, true),
             child: const Text(
-              'Delete',
+              'DELETE',
               style: TextStyle(color: Colors.redAccent),
             ),
           ),
@@ -79,126 +64,53 @@ class PresetsScreen extends StatelessWidget {
     );
 
     if (confirmed == true && context.mounted) {
-      await context.read<RobotProvider>().deleteCustomPreset(preset.id);
+      await presentService.deletePresent(present.id);
     }
   }
 
-  void _showUnavailableMessage(BuildContext context, RobotProvider robot) {
-    final message = robot.emergencyStopped
-        ? 'Controls are locked by Emergency Stop. Resume controls on the Control screen.'
-        : 'Preset actions are disabled in Manual Mode. Switch to Preset or Demo Mode in Settings.';
-
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  Future<void> _applyPreset(
+  Future<void> _showPlayOptionsDialog(
     BuildContext context,
+    PresentService presentService,
     RobotProvider robot,
     Esp32Service esp32,
-    RobotPreset preset,
+    RobotPresent present,
   ) async {
-    if (!robot.canUsePresets) return;
+    final choice = await showDialog<_PlaybackChoice>(
+      context: context,
+      builder: (_) => _PlaybackOptionsDialog(present: present),
+    );
 
-    if (robot.isDemoMode) {
-      robot.applyPreset(preset);
+    if (choice == null || !context.mounted) return;
+
+    final started = await presentService.startExecution(
+      present: present,
+      robot: robot,
+      esp32: esp32,
+      repeatMode: choice.mode,
+      repeatCount: choice.repeatCount,
+    );
+
+    if (!context.mounted) return;
+
+    final message = presentService.executionMessage;
+    if (!started && message != null) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
-          SnackBar(content: Text('${preset.name} applied (Demo Mode)')),
-        );
-      return;
-    }
-
-    if (!esp32.connected) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'ESP32 not connected. Connect in Settings before applying preset to hardware.',
-            ),
+          SnackBar(
+            content: Text(message),
+            backgroundColor: Colors.red.shade800,
           ),
         );
-      return;
-    }
-
-    if (!robot.isFullyCalibrated) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Calibration required for all 5 joints before sending presets to hardware.',
-            ),
-          ),
-        );
-      return;
-    }
-
-    if (!robot.isPresetWithinLimits(preset)) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Preset angles exceed calibrated joint limits and cannot be sent.',
-            ),
-          ),
-        );
-      return;
-    }
-
-    if (robot.emergencyStopped) return;
-
-    final result = await esp32.sendCommand({
-      'type': 'preset',
-      'id': preset.id,
-      'name': preset.name,
-      'angles': preset.angles,
-    });
-
-    if (result.success) {
-      robot.applyPreset(preset);
-    }
-
-    if (context.mounted) {
-      showCommandFeedback(context, result);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final presentService = context.watch<PresentService>();
     final robot = context.watch<RobotProvider>();
     final esp32 = context.watch<Esp32Service>();
-    final canUsePresets = robot.canUsePresets;
-
-    final String bannerText;
-    final IconData bannerIcon;
-    final Color bannerColor;
-
-    if (robot.emergencyStopped) {
-      bannerText =
-          'Emergency Stop Active · Applying presets is locked until controls are resumed.';
-      bannerIcon = Icons.emergency;
-      bannerColor = Colors.redAccent;
-    } else if (robot.isManualMode) {
-      bannerText =
-          'Manual Mode · Preset controls are disabled. Switch to Preset or Demo Mode in Settings.';
-      bannerIcon = Icons.lock_outline;
-      bannerColor = Colors.orange;
-    } else if (robot.isDemoMode) {
-      bannerText =
-          'DEMO MODE · Preset selection updates simulated angles only. No physical hardware is moving.';
-      bannerIcon = Icons.play_circle_outline;
-      bannerColor = presetBlue;
-    } else {
-      bannerText =
-          'Preset Mode · Select a built-in or custom position to apply.';
-      bannerIcon = Icons.bookmark_outline;
-      bannerColor = presetBlue;
-    }
+    final presents = presentService.presents;
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -207,132 +119,308 @@ class PresetsScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Preset Positions',
-              style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+              'SAVED PRESENTS',
+              style: TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1.2,
+              ),
             ),
             const SizedBox(height: 6),
             const Text(
-              'Choose a saved robotic arm position',
-              style: TextStyle(color: Colors.white54),
+              'Manage and execute recorded PRESENT sequences',
+              style: TextStyle(color: presetMuted),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
+
+            // Mode / safety notice
             Container(
-              padding: const EdgeInsets.all(15),
+              padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: presetPanel,
-                borderRadius: BorderRadius.circular(15),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.white10),
               ),
               child: Row(
                 children: [
-                  Icon(bannerIcon, color: bannerColor),
+                  Icon(
+                    robot.isDemoMode
+                        ? Icons.play_circle_outline
+                        : esp32.connected
+                        ? Icons.wifi
+                        : Icons.wifi_off,
+                    color: robot.isDemoMode
+                        ? presetBlue
+                        : esp32.connected
+                        ? Colors.greenAccent
+                        : Colors.orange,
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      bannerText,
+                      robot.isDemoMode
+                          ? 'Demo Mode: playback runs locally in simulation only.'
+                          : esp32.connected
+                          ? 'ESP32 connected (${robot.calibratedJointCount}/4 calibrated).'
+                          : 'ESP32 offline. Connect in Settings before hardware execution.',
                       style: const TextStyle(fontSize: 12),
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 25),
-            const Text(
-              'BUILT-IN PRESETS',
-              style: TextStyle(
-                color: presetBlue,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1.5,
-              ),
-            ),
-            const SizedBox(height: 12),
-            ...robot.builtInPresets.map(
-              (preset) => _PresetCard(
-                preset: preset,
-                onApply: canUsePresets && !esp32.sendingCommand
-                    ? () => _applyPreset(context, robot, esp32, preset)
-                    : null,
-                onDisabledTap: () => _showUnavailableMessage(context, robot),
-              ),
-            ),
-            const SizedBox(height: 25),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'MY CUSTOM POSITIONS',
-                  style: TextStyle(
-                    color: presetBlue,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1.2,
-                  ),
+
+            // Active execution banner
+            if (presentService.isExecuting) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: presetBlue.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: presetBlue.withValues(alpha: 0.5)),
                 ),
-                Text(
-                  '${robot.customPresets.length} saved',
-                  style: const TextStyle(color: Colors.white54),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            GestureDetector(
-              onTap: canUsePresets
-                  ? null
-                  : () => _showUnavailableMessage(context, robot),
-              child: SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: ElevatedButton.icon(
-                  onPressed: canUsePresets
-                      ? () => _showSaveDialog(context)
-                      : null,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Save Current Position'),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: presetBlue,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            presentService.totalCycles == null
+                                ? 'Cycle ${presentService.currentCycle} (Continuous)'
+                                : 'Cycle ${presentService.currentCycle} / ${presentService.totalCycles}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: presetBlue,
+                              fontSize: 13,
+                            ),
+                          ),
+                          if (presentService.executionMessage != null)
+                            Text(
+                              presentService.executionMessage!,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 11,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    ElevatedButton.icon(
+                      key: const ValueKey('stop_present_button'),
+                      onPressed: presentService.stopExecution,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.red.shade700,
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.stop, size: 16),
+                      label: const Text('STOP PRESENT'),
+                    ),
+                  ],
                 ),
               ),
-            ),
-            const SizedBox(height: 14),
-            if (robot.customPresets.isEmpty)
+            ] else if (presentService.executionMessage != null) ...[
+              const SizedBox(height: 14),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(25),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: presentService.lastExecutionError
+                      ? Colors.red.withValues(alpha: 0.12)
+                      : presetPanel,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: presentService.lastExecutionError
+                        ? Colors.redAccent.withValues(alpha: 0.4)
+                        : Colors.white10,
+                  ),
+                ),
+                child: Text(
+                  presentService.executionMessage!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: presentService.lastExecutionError
+                        ? Colors.redAccent
+                        : Colors.white70,
+                  ),
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 20),
+
+            if (presents.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(28),
                 decoration: BoxDecoration(
                   color: presetPanel,
                   borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: Colors.white10),
                 ),
                 child: const Column(
                   children: [
                     Icon(
-                      Icons.bookmark_add_outlined,
-                      size: 38,
+                      Icons.radio_button_checked,
+                      size: 40,
                       color: Colors.white38,
                     ),
-                    SizedBox(height: 10),
+                    SizedBox(height: 12),
                     Text(
-                      'No custom positions yet',
-                      style: TextStyle(color: Colors.white70),
+                      'No saved PRESENT recordings yet',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                    SizedBox(height: 5),
+                    SizedBox(height: 6),
                     Text(
-                      'Adjust your servo angles and save them here.',
+                      'Open Control and tap PRESENT to record a movement sequence.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white38, fontSize: 12),
+                      style: TextStyle(color: presetMuted, fontSize: 12),
                     ),
                   ],
                 ),
               )
             else
-              ...robot.customPresets.map(
-                (preset) => _PresetCard(
-                  preset: preset,
-                  onApply: canUsePresets && !esp32.sendingCommand
-                      ? () => _applyPreset(context, robot, esp32, preset)
-                      : null,
-                  onDelete: canUsePresets
-                      ? () => _confirmDelete(context, preset)
-                      : null,
-                  onDisabledTap: () => _showUnavailableMessage(context, robot),
-                ),
-              ),
-            const SizedBox(height: 20),
+              ...presents.map((present) {
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: presetPanel,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: Colors.white10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: presetBlue.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Icon(
+                              Icons.play_circle_outline,
+                              color: presetBlue,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  present.name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '${_formatDuration(present.totalDurationMs)} · ${present.commands.length} commands',
+                                  style: const TextStyle(
+                                    color: presetMuted,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color:
+                                  (present.isDemoRecording
+                                          ? presetBlue
+                                          : Colors.greenAccent)
+                                      .withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              present.isDemoRecording ? 'DEMO' : 'MANUAL',
+                              style: TextStyle(
+                                color: present.isDemoRecording
+                                    ? presetBlue
+                                    : Colors.greenAccent,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: presentService.isExecuting
+                                  ? null
+                                  : () => _showPlayOptionsDialog(
+                                      context,
+                                      presentService,
+                                      robot,
+                                      esp32,
+                                      present,
+                                    ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: presetBlue.withValues(
+                                  alpha: 0.2,
+                                ),
+                                foregroundColor: presetBlue,
+                              ),
+                              icon: const Icon(Icons.play_arrow, size: 18),
+                              label: const Text('PLAY'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            onPressed: presentService.isExecuting
+                                ? null
+                                : () => _showRenameDialog(
+                                    context,
+                                    presentService,
+                                    present,
+                                  ),
+                            child: const Text('RENAME'),
+                          ),
+                          const SizedBox(width: 8),
+                          IconButton(
+                            onPressed: () => _confirmDelete(
+                              context,
+                              presentService,
+                              present,
+                            ),
+                            icon: const Icon(
+                              Icons.delete_outline,
+                              color: Colors.redAccent,
+                            ),
+                            tooltip: 'DELETE',
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              }),
           ],
         ),
       ),
@@ -340,112 +428,162 @@ class PresetsScreen extends StatelessWidget {
   }
 }
 
-class _PresetCard extends StatelessWidget {
-  final RobotPreset preset;
-  final VoidCallback? onApply;
-  final VoidCallback? onDelete;
-  final VoidCallback? onDisabledTap;
+class _PlaybackChoice {
+  final PresentRepeatMode mode;
+  final int repeatCount;
 
-  const _PresetCard({
-    required this.preset,
-    required this.onApply,
-    this.onDelete,
-    this.onDisabledTap,
-  });
+  const _PlaybackChoice({required this.mode, this.repeatCount = 1});
+}
+
+class _PlaybackOptionsDialog extends StatefulWidget {
+  final RobotPresent present;
+
+  const _PlaybackOptionsDialog({required this.present});
+
+  @override
+  State<_PlaybackOptionsDialog> createState() => _PlaybackOptionsDialogState();
+}
+
+class _PlaybackOptionsDialogState extends State<_PlaybackOptionsDialog> {
+  PresentRepeatMode _mode = PresentRepeatMode.playOnce;
+  final TextEditingController _countController = TextEditingController(
+    text: '2',
+  );
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _countController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final icons = {
-      'home': Icons.home_outlined,
-      'standby': Icons.pause_circle_outline,
-      'pick': Icons.back_hand_outlined,
-      'reach': Icons.open_with,
-    };
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: presetPanel,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white10),
-      ),
-      child: Column(
+    return AlertDialog(
+      backgroundColor: presetPanel,
+      title: Text(widget.present.name),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: presetBlue.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  icons[preset.id] ?? Icons.bookmark_outline,
-                  color: presetBlue,
-                ),
+          for (final mode in PresentRepeatMode.values)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: Icon(
+                _mode == mode
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked,
+                color: _mode == mode ? presetBlue : presetMuted,
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      preset.name,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 15,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${preset.isCustom ? 'Custom position' : 'Built-in position'} · ${preset.isCalibrated ? 'Calibrated' : 'Uncalibrated demo angles'}',
-                      style: const TextStyle(
-                        color: Colors.white54,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (onDelete != null)
-                IconButton(
-                  onPressed: onDelete,
-                  icon: const Icon(
-                    Icons.delete_outline,
-                    color: Colors.redAccent,
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 7,
-            runSpacing: 7,
-            children: preset.angles.entries.map((entry) {
-              return Chip(
-                label: Text('${entry.key}: ${entry.value.round()}°'),
-                backgroundColor: const Color(0xFF233249),
-                side: BorderSide.none,
-                labelStyle: const TextStyle(fontSize: 10),
-                visualDensity: VisualDensity.compact,
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 10),
-          GestureDetector(
-            onTap: onApply == null ? onDisabledTap : null,
-            child: SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: onApply,
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('Apply Position'),
+              title: Text(mode.label),
+              onTap: () {
+                setState(() {
+                  _mode = mode;
+                  _errorText = null;
+                });
+              },
+            ),
+          if (_mode == PresentRepeatMode.repeatN) ...[
+            const SizedBox(height: 8),
+            TextField(
+              key: const ValueKey('repeat_count_field'),
+              controller: _countController,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: 'Repeat Count',
+                errorText: _errorText,
               ),
             ),
-          ),
+          ],
         ],
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('CANCEL'),
+        ),
+        ElevatedButton(
+          key: const ValueKey('start_present_button'),
+          onPressed: () {
+            int count = 1;
+            if (_mode == PresentRepeatMode.repeatN) {
+              final parsed = int.tryParse(_countController.text.trim());
+              if (parsed == null || parsed < 1) {
+                setState(() => _errorText = 'Enter a count >= 1');
+                return;
+              }
+              count = parsed;
+            }
+            Navigator.pop(
+              context,
+              _PlaybackChoice(mode: _mode, repeatCount: count),
+            );
+          },
+          child: const Text('START PRESENT'),
+        ),
+      ],
+    );
+  }
+}
+
+class _RenamePresentDialog extends StatefulWidget {
+  final String initialName;
+
+  const _RenamePresentDialog({required this.initialName});
+
+  @override
+  State<_RenamePresentDialog> createState() => _RenamePresentDialogState();
+}
+
+class _RenamePresentDialogState extends State<_RenamePresentDialog> {
+  late final TextEditingController _controller;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: presetPanel,
+      title: const Text('RENAME PRESENT'),
+      content: TextField(
+        key: const ValueKey('rename_present_field'),
+        controller: _controller,
+        autofocus: true,
+        maxLength: 32,
+        decoration: InputDecoration(
+          labelText: 'Present Name',
+          errorText: _errorText,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('CANCEL'),
+        ),
+        ElevatedButton(
+          onPressed: () {
+            final value = _controller.text.trim();
+            if (value.isEmpty) {
+              setState(() => _errorText = 'Enter a present name');
+              return;
+            }
+            Navigator.pop(context, value);
+          },
+          child: const Text('SAVE'),
+        ),
+      ],
     );
   }
 }

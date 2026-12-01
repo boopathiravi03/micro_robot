@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../models/servo_model.dart';
 import '../providers/robot_provider.dart';
 import '../services/esp32_service.dart';
+import '../services/present_service.dart';
 import '../widgets/custom_joystick.dart';
 import '../widgets/gripper_toggle_card.dart';
 
@@ -23,7 +24,8 @@ class JoystickScreen extends StatefulWidget {
   State<JoystickScreen> createState() => _JoystickScreenState();
 }
 
-class _JoystickScreenState extends State<JoystickScreen> {
+class _JoystickScreenState extends State<JoystickScreen>
+    with WidgetsBindingObserver {
   static const Duration _joystickThrottle = Duration(milliseconds: 120);
   static const Duration _elbowStepInterval = Duration(milliseconds: 120);
 
@@ -37,14 +39,87 @@ class _JoystickScreenState extends State<JoystickScreen> {
 
   Timer? _elbowHoldTimer;
   String? _activeElbowHold; // 'EXTEND' | 'BEND'
+  int? _activeElbowPointer;
   bool _togglingGripper = false;
 
   double speed = 50;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _stopElbowHold();
+    }
+  }
+
+  @override
+  void deactivate() {
+    _stopElbowHold();
+    super.deactivate();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _elbowHoldTimer?.cancel();
     super.dispose();
+  }
+
+  bool _canInteractControl(
+    RobotProvider robot,
+    Esp32Service esp32,
+    List<String> requiredJoints,
+  ) {
+    if (robot.emergencyStopped || robot.isPresetMode) return false;
+    if (context.read<PresentService>().isExecuting) return false;
+    if (robot.isDemoMode) return true;
+    if (!esp32.connected) return false;
+    return requiredJoints.every(robot.isJointCalibrated);
+  }
+
+  String _disabledReason(
+    RobotProvider robot,
+    Esp32Service esp32,
+    String targetLabel,
+    List<String> requiredJoints,
+  ) {
+    if (robot.emergencyStopped) {
+      return 'Controls are locked by software Emergency Stop. Tap RESUME CONTROLS to unlock.';
+    }
+    if (context.read<PresentService>().isExecuting) {
+      return 'Manual controls are locked while a PRESENT is executing.';
+    }
+    if (robot.isPresetMode) {
+      return 'Controls disabled in Preset Mode. Switch to Manual or Demo Mode in Settings.';
+    }
+    if (!robot.isDemoMode && !esp32.connected) {
+      return 'Connect ESP32 in Settings to enable hardware movement (or switch to Demo Mode).';
+    }
+    final uncalibrated = requiredJoints.where(
+      (j) => !robot.isJointCalibrated(j),
+    );
+    if (!robot.isDemoMode && uncalibrated.isNotEmpty) {
+      return 'Calibration required for $targetLabel before hardware movement. Configure in Diagnostics.';
+    }
+    return '$targetLabel unavailable.';
+  }
+
+  void _showDisabledReason(
+    BuildContext context,
+    RobotProvider robot,
+    Esp32Service esp32,
+    String targetLabel,
+    List<String> requiredJoints,
+  ) {
+    final message = _disabledReason(robot, esp32, targetLabel, requiredJoints);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _sendPrimaryJoystickCommand(
@@ -52,12 +127,16 @@ class _JoystickScreenState extends State<JoystickScreen> {
     Esp32Service esp32,
     Offset value,
   ) async {
-    if (robot.isDemoMode ||
-        !robot.canUseJoystick ||
-        !esp32.connected ||
-        !robot.isJointCalibrated('Base') ||
-        !robot.isJointCalibrated('Shoulder') ||
-        robot.emergencyStopped) {
+    final present = context.read<PresentService>();
+    if (!robot.canUseJoystick ||
+        robot.emergencyStopped ||
+        present.isExecuting) {
+      return;
+    }
+    if (!robot.isDemoMode &&
+        (!esp32.connected ||
+            !robot.isJointCalibrated('Base') ||
+            !robot.isJointCalibrated('Shoulder'))) {
       return;
     }
 
@@ -74,16 +153,25 @@ class _JoystickScreenState extends State<JoystickScreen> {
     _lastPrimarySentAt = now;
     final mappedX = double.parse(value.dx.toStringAsFixed(2));
     final mappedY = double.parse(value.dy.toStringAsFixed(2));
-    final result = await esp32.sendCommand({
+    final payload = <String, dynamic>{
       'type': 'joystick',
       'x': mappedX,
       'y': mappedY,
       'base': mappedX,
       'shoulder': mappedY,
       'speed': speed.round(),
-    });
+    };
 
-    if (!result.success && mounted) {
+    if (robot.isDemoMode) {
+      present.recordAcceptedCommand(payload);
+      return;
+    }
+
+    final result = await esp32.sendCommand(payload);
+
+    if (result.success && !robot.emergencyStopped) {
+      present.recordAcceptedCommand(payload);
+    } else if (!result.success && mounted) {
       showCommandFeedback(context, result);
     }
   }
@@ -103,65 +191,50 @@ class _JoystickScreenState extends State<JoystickScreen> {
       return;
     }
 
+    final present = context.read<PresentService>();
     final profile = robot.profileFor('Elbow')!;
     final current = robot.angles['Elbow'] ?? profile.logicalCenter;
     final nextAngle = (current + directionSign * _elbowStepDegrees())
         .clamp(profile.minLimit, profile.maxLimit)
         .toDouble();
 
+    final payload = <String, dynamic>{
+      'type': 'servo',
+      'motor': 'J3',
+      'servo': 'Elbow',
+      'angle': nextAngle.round(),
+      'speed': speed.round(),
+    };
+
     if (robot.isDemoMode) {
       robot.updateAngle('Elbow', nextAngle);
+      present.recordAcceptedCommand(payload);
       return;
     }
 
     if (!esp32.connected) {
       _stopElbowHold();
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text(
-                'ESP32 not connected. Connect in Settings to send hardware commands.',
-              ),
-            ),
-          );
-      }
+      _showDisabledReason(context, robot, esp32, 'J3 ELBOW', ['Elbow']);
       return;
     }
 
     if (!robot.isJointCalibrated('Elbow')) {
       _stopElbowHold();
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Calibration required for J3 ELBOW before hardware movement. Configure in Diagnostics.',
-              ),
-            ),
-          );
-      }
+      _showDisabledReason(context, robot, esp32, 'J3 ELBOW', ['Elbow']);
       return;
     }
-
-    robot.updateAngle('Elbow', nextAngle);
 
     if (robot.emergencyStopped) {
       _stopElbowHold();
       return;
     }
 
-    final result = await esp32.sendCommand({
-      'type': 'servo',
-      'motor': 'J3',
-      'servo': 'Elbow',
-      'angle': nextAngle.round(),
-      'speed': speed.round(),
-    });
+    final result = await esp32.sendCommand(payload);
 
-    if (!result.success && mounted) {
+    if (result.success && !robot.emergencyStopped) {
+      robot.updateAngle('Elbow', nextAngle);
+      present.recordAcceptedCommand(payload);
+    } else if (!result.success && mounted) {
       _stopElbowHold();
       showCommandFeedback(context, result);
     }
@@ -170,21 +243,30 @@ class _JoystickScreenState extends State<JoystickScreen> {
   void _startElbowHold(
     RobotProvider robot,
     Esp32Service esp32, {
+    required int pointer,
     required String action,
     required int directionSign,
   }) {
-    if (!robot.canUseServos || robot.emergencyStopped) {
-      _showUnavailableMessage(context, robot);
+    if (!_canInteractControl(robot, esp32, const ['Elbow'])) {
+      _showDisabledReason(context, robot, esp32, 'J3 ELBOW', const ['Elbow']);
       return;
     }
 
+    // Prevent duplicate timers or repeated movement loops.
+    if (_elbowHoldTimer != null && _activeElbowPointer == pointer) return;
     _elbowHoldTimer?.cancel();
-    setState(() => _activeElbowHold = action);
+
+    setState(() {
+      _activeElbowHold = action;
+      _activeElbowPointer = pointer;
+    });
 
     _stepElbow(robot, esp32, directionSign);
 
     _elbowHoldTimer = Timer.periodic(_elbowStepInterval, (_) {
-      if (!mounted || robot.emergencyStopped || !robot.canUseServos) {
+      if (!mounted ||
+          robot.emergencyStopped ||
+          !_canInteractControl(robot, esp32, const ['Elbow'])) {
         _stopElbowHold();
         return;
       }
@@ -192,9 +274,15 @@ class _JoystickScreenState extends State<JoystickScreen> {
     });
   }
 
-  void _stopElbowHold() {
+  void _stopElbowHold([int? pointer]) {
+    if (pointer != null &&
+        _activeElbowPointer != null &&
+        _activeElbowPointer != pointer) {
+      return;
+    }
     _elbowHoldTimer?.cancel();
     _elbowHoldTimer = null;
+    _activeElbowPointer = null;
     if (mounted && _activeElbowHold != null) {
       setState(() => _activeElbowHold = null);
     }
@@ -202,42 +290,26 @@ class _JoystickScreenState extends State<JoystickScreen> {
 
   Future<void> _toggleGripper(RobotProvider robot, Esp32Service esp32) async {
     if (_togglingGripper || esp32.sendingCommand) return;
-    if (!robot.canUseJoystick || robot.emergencyStopped) {
-      _showUnavailableMessage(context, robot);
+    if (!_canInteractControl(robot, esp32, const ['Gripper'])) {
+      _showDisabledReason(context, robot, esp32, 'G1 GRIPPER', const [
+        'Gripper',
+      ]);
       return;
     }
 
+    final present = context.read<PresentService>();
     final currentlyOpen = robot.gripperIntent != GripperIntent.close;
     final nextIntent = currentlyOpen ? GripperIntent.close : GripperIntent.open;
+    final payload = <String, dynamic>{
+      'type': 'gripper',
+      'actuator': 'G1',
+      'action': nextIntent.label,
+      'open': nextIntent == GripperIntent.open,
+    };
 
     if (robot.isDemoMode) {
       robot.setGripperIntent(nextIntent);
-      return;
-    }
-
-    if (!esp32.connected) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'ESP32 not connected. Connect in Settings to send hardware commands.',
-            ),
-          ),
-        );
-      return;
-    }
-
-    if (!robot.isJointCalibrated('Gripper')) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Calibration required for G1 GRIPPER before hardware movement. Configure in Diagnostics.',
-            ),
-          ),
-        );
+      present.recordAcceptedCommand(payload);
       return;
     }
 
@@ -245,15 +317,11 @@ class _JoystickScreenState extends State<JoystickScreen> {
     try {
       if (robot.emergencyStopped) return;
 
-      final result = await esp32.sendCommand({
-        'type': 'gripper',
-        'actuator': 'G1',
-        'action': nextIntent.label,
-        'open': nextIntent == GripperIntent.open,
-      });
+      final result = await esp32.sendCommand(payload);
 
       if (result.success && !robot.emergencyStopped) {
         robot.setGripperIntent(nextIntent);
+        present.recordAcceptedCommand(payload);
       }
       if (mounted) {
         showCommandFeedback(context, result);
@@ -265,11 +333,101 @@ class _JoystickScreenState extends State<JoystickScreen> {
     }
   }
 
+  void _updateJoystickSetpoints(RobotProvider robot, Offset value) {
+    if (value == Offset.zero) return;
+
+    final baseProfile = robot.profileFor('Base');
+    if (baseProfile != null && value.dx != 0) {
+      final halfSpan =
+          (baseProfile.maxLimit - baseProfile.minLimit).clamp(0.0, 180.0) / 2.0;
+      final target = baseProfile.logicalCenter + value.dx * halfSpan;
+      robot.updateAngle('Base', target);
+    }
+
+    final shoulderProfile = robot.profileFor('Shoulder');
+    if (shoulderProfile != null && value.dy != 0) {
+      final halfSpan =
+          (shoulderProfile.maxLimit - shoulderProfile.minLimit).clamp(
+            0.0,
+            180.0,
+          ) /
+          2.0;
+      final target = shoulderProfile.logicalCenter + value.dy * halfSpan;
+      robot.updateAngle('Shoulder', target);
+    }
+  }
+
+  Future<void> _togglePresentRecording(
+    BuildContext context,
+    RobotProvider robot,
+    PresentService present,
+  ) async {
+    if (!present.isRecording) {
+      if (present.isExecuting) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Cannot start PRESENT recording while a PRESENT is executing.',
+              ),
+            ),
+          );
+        return;
+      }
+      if (robot.emergencyStopped || robot.isPresetMode) {
+        return;
+      }
+      present.startRecording(robot);
+      return;
+    }
+
+    final commands = present.stopRecording();
+    if (!context.mounted) return;
+    if (commands.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('No commands recorded for PRESENT')),
+        );
+      return;
+    }
+
+    final savedName = await showDialog<String>(
+      context: context,
+      builder: (_) => const _SavePresentDialog(),
+    );
+
+    if (savedName == null || !context.mounted) return;
+
+    final saved = await present.savePresent(
+      name: savedName,
+      commands: commands,
+      recordingMode: robot.isDemoMode ? 'demo' : 'manual',
+    );
+    if (!context.mounted) return;
+
+    if (saved != null) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('${saved.name} saved to Saved Presents')),
+        );
+    }
+  }
+
   Future<void> _handleEmergencyStop(
     RobotProvider robot,
     Esp32Service esp32,
   ) async {
     _stopElbowHold();
+    final present = context.read<PresentService>();
+    if (present.isExecuting) {
+      present.stopExecution();
+    }
+    if (present.isRecording) {
+      present.discardRecording();
+    }
     setState(() {
       baseX = 0;
       shoulderY = 0;
@@ -284,30 +442,29 @@ class _JoystickScreenState extends State<JoystickScreen> {
     }
   }
 
-  void _showUnavailableMessage(BuildContext context, RobotProvider robot) {
-    final message = robot.emergencyStopped
-        ? 'Controls are locked by software Emergency Stop. Tap RESUME CONTROLS to unlock.'
-        : 'Joystick disabled in Preset Mode. Switch to Manual or Demo Mode in Settings.';
-
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
-  }
-
   @override
   Widget build(BuildContext context) {
     final robot = context.watch<RobotProvider>();
     final esp32 = context.watch<Esp32Service>();
+    final present = context.watch<PresentService>();
     final stopped = robot.emergencyStopped;
-    final canControl = robot.canUseJoystick;
+
+    final canJoystick = _canInteractControl(robot, esp32, const [
+      'Base',
+      'Shoulder',
+    ]);
+    final canElbow = _canInteractControl(robot, esp32, const ['Elbow']);
+    final canGripper = _canInteractControl(robot, esp32, const ['Gripper']);
+    final canSpeed = !stopped && !robot.isPresetMode;
+
     final gripperIsOpen = robot.gripperIntent != GripperIntent.close;
     final elbowProfile = robot.profileFor('Elbow')!;
     final elbowAngle = (robot.angles['Elbow'] ?? elbowProfile.logicalCenter)
         .clamp(elbowProfile.minLimit, elbowProfile.maxLimit)
         .toDouble();
 
-    final displayBaseX = canControl ? baseX : 0.0;
-    final displayShoulderY = canControl ? shoulderY : 0.0;
+    final displayBaseX = canJoystick ? baseX : 0.0;
+    final displayShoulderY = canJoystick ? shoulderY : 0.0;
 
     final modeLabel = switch (robot.mode) {
       RobotMode.manual => 'MANUAL MODE',
@@ -324,25 +481,24 @@ class _JoystickScreenState extends State<JoystickScreen> {
       color: gameBg,
       child: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: Column(
             children: [
-              // TOP HEADER
+              // TOP HEADER (flat, single integrated bar with hairline divider)
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
+                padding: const EdgeInsets.only(bottom: 8),
                 decoration: BoxDecoration(
-                  color: gamePanel.withValues(alpha: 0.85),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: gameBlue.withValues(alpha: 0.22)),
+                  border: Border(
+                    bottom: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.08),
+                    ),
+                  ),
                 ),
                 child: Row(
                   children: [
                     SizedBox(
-                      width: 34,
-                      height: 34,
+                      width: 32,
+                      height: 32,
                       child: IconButton(
                         padding: EdgeInsets.zero,
                         onPressed: widget.onExit,
@@ -353,21 +509,33 @@ class _JoystickScreenState extends State<JoystickScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    const Icon(Icons.gamepad, color: gameBlue, size: 20),
+                    const SizedBox(width: 6),
+                    const Icon(
+                      Icons.precision_manufacturing,
+                      color: gameBlue,
+                      size: 18,
+                    ),
                     const SizedBox(width: 8),
                     const Flexible(
                       child: Text(
-                        'MICRO ROBOT · 3DOF',
+                        'MICRO ROBOT | 3DOF',
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.bold,
-                          letterSpacing: 1.5,
+                          letterSpacing: 1.4,
                         ),
                       ),
                     ),
                     const Spacer(),
+                    if (present.isRecording) ...[
+                      _statusPill(
+                        icon: Icons.fiber_manual_record,
+                        label: 'REC',
+                        color: Colors.redAccent,
+                      ),
+                      const SizedBox(width: 12),
+                    ],
                     _statusPill(
                       icon: esp32.connected ? Icons.wifi : Icons.wifi_off,
                       label: esp32.connected ? 'CONNECTED' : 'OFFLINE',
@@ -375,7 +543,7 @@ class _JoystickScreenState extends State<JoystickScreen> {
                           ? Colors.greenAccent
                           : Colors.orange,
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 12),
                     _statusPill(
                       icon: robot.isDemoMode
                           ? Icons.play_circle_outline
@@ -385,7 +553,7 @@ class _JoystickScreenState extends State<JoystickScreen> {
                       label: modeLabel,
                       color: modeColor,
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 12),
                     _statusPill(
                       icon: robot.isFullyCalibrated
                           ? Icons.verified
@@ -401,17 +569,17 @@ class _JoystickScreenState extends State<JoystickScreen> {
 
               const SizedBox(height: 10),
 
-              // MAIN 3-COLUMN LANDSCAPE AREA: LEFT (Joystick) + CENTRE (Elbow Arrows) + RIGHT (Speed, Gripper Toggle, E-Stop)
+              // MAIN 3-SECTION FLAT CONSOLE
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final leftWidth = (constraints.maxWidth * (5 / 12)) - 24;
-                    final availHeight = constraints.maxHeight - 84;
+                    final availHeight = constraints.maxHeight - 72;
                     final joystickSize = [
                       leftWidth,
                       availHeight,
-                      230.0,
-                    ].reduce((a, b) => a < b ? a : b).clamp(110.0, 230.0);
+                      236.0,
+                    ].reduce((a, b) => a < b ? a : b).clamp(110.0, 236.0);
 
                     return Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -419,13 +587,10 @@ class _JoystickScreenState extends State<JoystickScreen> {
                         // LEFT: MAIN JOYSTICK (J1 BASE / J2 SHOULDER)
                         Expanded(
                           flex: 5,
-                          child: _glassCard(
-                            borderColor: stopped
-                                ? Colors.redAccent.withValues(alpha: 0.45)
-                                : gameBlue.withValues(alpha: 0.25),
+                          child: Padding(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 10,
+                              horizontal: 6,
+                              vertical: 4,
                             ),
                             child: Column(
                               children: [
@@ -450,11 +615,15 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                 Expanded(
                                   child: Center(
                                     child: GestureDetector(
-                                      onTap: canControl
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: canJoystick
                                           ? null
-                                          : () => _showUnavailableMessage(
+                                          : () => _showDisabledReason(
                                               context,
                                               robot,
+                                              esp32,
+                                              'J1 BASE / J2 SHOULDER',
+                                              const ['Base', 'Shoulder'],
                                             ),
                                       child: SizedBox(
                                         width: joystickSize,
@@ -463,12 +632,16 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                           key: const ValueKey(
                                             'joystick_primary',
                                           ),
-                                          enabled: canControl,
+                                          enabled: canJoystick,
                                           onChanged: (value) {
                                             setState(() {
                                               baseX = value.dx;
                                               shoulderY = value.dy;
                                             });
+                                            _updateJoystickSetpoints(
+                                              robot,
+                                              value,
+                                            );
                                             _sendPrimaryJoystickCommand(
                                               robot,
                                               esp32,
@@ -494,18 +667,19 @@ class _JoystickScreenState extends State<JoystickScreen> {
                           ),
                         ),
 
-                        const SizedBox(width: 10),
+                        VerticalDivider(
+                          width: 24,
+                          thickness: 1,
+                          color: Colors.white.withValues(alpha: 0.08),
+                        ),
 
-                        // CENTRE: ELBOW J3 ARROW BUTTONS (EXTEND / BEND)
+                        // CENTER: ELBOW J3 ARROW BUTTONS (EXTEND / BEND)
                         Expanded(
                           flex: 3,
-                          child: _glassCard(
-                            borderColor: stopped
-                                ? Colors.redAccent.withValues(alpha: 0.45)
-                                : gameBlue.withValues(alpha: 0.25),
+                          child: Padding(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 10,
+                              horizontal: 4,
+                              vertical: 4,
                             ),
                             child: Column(
                               children: [
@@ -514,17 +688,15 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.bold,
-                                    letterSpacing: 1.0,
+                                    letterSpacing: 1.1,
                                   ),
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
                                   '${elbowAngle.round()}°',
                                   style: TextStyle(
-                                    color: canControl
-                                        ? gameBlue
-                                        : Colors.white38,
-                                    fontSize: 22,
+                                    color: canElbow ? gameBlue : Colors.white38,
+                                    fontSize: 24,
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
@@ -535,7 +707,7 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                     fontSize: 10,
                                   ),
                                 ),
-                                const SizedBox(height: 8),
+                                const SizedBox(height: 10),
                                 Expanded(
                                   child: Column(
                                     mainAxisAlignment:
@@ -549,23 +721,21 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                           icon: Icons.keyboard_double_arrow_up,
                                           label: 'EXTEND',
                                           active: _activeElbowHold == 'EXTEND',
-                                          enabled: canControl,
-                                          onHoldStart: () => _startElbowHold(
-                                            robot,
-                                            esp32,
-                                            action: 'EXTEND',
-                                            directionSign:
-                                                _elbowExtendDirection,
-                                          ),
-                                          onHoldEnd: _stopElbowHold,
-                                          onDisabledTap: () =>
-                                              _showUnavailableMessage(
-                                                context,
+                                          enabled: canElbow,
+                                          onPointerDown: (event) =>
+                                              _startElbowHold(
                                                 robot,
+                                                esp32,
+                                                pointer: event.pointer,
+                                                action: 'EXTEND',
+                                                directionSign:
+                                                    _elbowExtendDirection,
                                               ),
+                                          onPointerEnd: (event) =>
+                                              _stopElbowHold(event.pointer),
                                         ),
                                       ),
-                                      const SizedBox(height: 8),
+                                      const SizedBox(height: 10),
                                       Expanded(
                                         child: _elbowArrowButton(
                                           buttonKey: const ValueKey(
@@ -575,20 +745,18 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                               Icons.keyboard_double_arrow_down,
                                           label: 'BEND',
                                           active: _activeElbowHold == 'BEND',
-                                          enabled: canControl,
-                                          onHoldStart: () => _startElbowHold(
-                                            robot,
-                                            esp32,
-                                            action: 'BEND',
-                                            directionSign:
-                                                -_elbowExtendDirection,
-                                          ),
-                                          onHoldEnd: _stopElbowHold,
-                                          onDisabledTap: () =>
-                                              _showUnavailableMessage(
-                                                context,
+                                          enabled: canElbow,
+                                          onPointerDown: (event) =>
+                                              _startElbowHold(
                                                 robot,
+                                                esp32,
+                                                pointer: event.pointer,
+                                                action: 'BEND',
+                                                directionSign:
+                                                    -_elbowExtendDirection,
                                               ),
+                                          onPointerEnd: (event) =>
+                                              _stopElbowHold(event.pointer),
                                         ),
                                       ),
                                     ],
@@ -599,27 +767,34 @@ class _JoystickScreenState extends State<JoystickScreen> {
                           ),
                         ),
 
-                        const SizedBox(width: 10),
+                        VerticalDivider(
+                          width: 24,
+                          thickness: 1,
+                          color: Colors.white.withValues(alpha: 0.08),
+                        ),
 
-                        // RIGHT: Speed, Single Animated Gripper Toggle, Emergency Stop
+                        // RIGHT: Speed, Gripper G1, PRESENT & Emergency Stop
                         Expanded(
                           flex: 4,
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              // 1. Movement Speed
+                              // 1. Movement Speed (flat)
                               GestureDetector(
-                                onTap: canControl
+                                behavior: HitTestBehavior.opaque,
+                                onTap: canSpeed
                                     ? null
-                                    : () => _showUnavailableMessage(
+                                    : () => _showDisabledReason(
                                         context,
                                         robot,
+                                        esp32,
+                                        'SPEED',
+                                        const [],
                                       ),
-                                child: _glassCard(
+                                child: Padding(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 8,
+                                    vertical: 4,
                                   ),
                                   child: Column(
                                     mainAxisSize: MainAxisSize.min,
@@ -638,7 +813,7 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                               style: TextStyle(
                                                 fontSize: 11,
                                                 fontWeight: FontWeight.bold,
-                                                letterSpacing: 0.8,
+                                                letterSpacing: 1.0,
                                               ),
                                             ),
                                           ),
@@ -646,26 +821,42 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                             '${speed.round()}%',
                                             style: const TextStyle(
                                               color: gameBlue,
-                                              fontSize: 12,
+                                              fontSize: 13,
                                               fontWeight: FontWeight.bold,
                                             ),
                                           ),
                                         ],
                                       ),
                                       SizedBox(
-                                        height: 26,
-                                        child: Slider(
-                                          key: const ValueKey('speed_slider'),
-                                          value: speed,
-                                          min: 10,
-                                          max: 100,
-                                          divisions: 9,
-                                          activeColor: gameBlue,
-                                          onChanged: canControl
-                                              ? (value) {
-                                                  setState(() => speed = value);
-                                                }
-                                              : null,
+                                        height: 28,
+                                        child: SliderTheme(
+                                          data: SliderTheme.of(context).copyWith(
+                                            trackHeight: 3,
+                                            thumbShape:
+                                                const RoundSliderThumbShape(
+                                                  enabledThumbRadius: 7,
+                                                ),
+                                            overlayShape:
+                                                const RoundSliderOverlayShape(
+                                                  overlayRadius: 14,
+                                                ),
+                                          ),
+                                          child: Slider(
+                                            key: const ValueKey('speed_slider'),
+                                            value: speed,
+                                            min: 10,
+                                            max: 100,
+                                            divisions: 9,
+                                            activeColor: gameBlue,
+                                            inactiveColor: Colors.white12,
+                                            onChanged: canSpeed
+                                                ? (value) {
+                                                    setState(
+                                                      () => speed = value,
+                                                    );
+                                                  }
+                                                : null,
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -673,95 +864,185 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                 ),
                               ),
 
-                              // 2. Single Animated Gripper Toggle Card (G1)
-                              GestureDetector(
-                                onTap: canControl
-                                    ? null
-                                    : () => _showUnavailableMessage(
+                              Divider(
+                                height: 1,
+                                color: Colors.white.withValues(alpha: 0.08),
+                              ),
+
+                              // 2. Animated Gripper G1 (flat, no enclosing card)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 4,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Text(
+                                      'GRIPPER · G1 (MG90S)',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        letterSpacing: 1.0,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    GripperToggleCard(
+                                      isOpen: gripperIsOpen,
+                                      enabled: canGripper,
+                                      busy:
+                                          _togglingGripper ||
+                                          esp32.sendingCommand,
+                                      isDemoMode: robot.isDemoMode,
+                                      onTap: () => _toggleGripper(robot, esp32),
+                                      onDisabledTap: () => _showDisabledReason(
                                         context,
                                         robot,
+                                        esp32,
+                                        'G1 GRIPPER',
+                                        const ['Gripper'],
                                       ),
-                                child: _glassCard(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 8,
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Text(
-                                        'GRIPPER · G1 (MG90S)',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                          letterSpacing: 0.8,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 6),
-                                      GripperToggleCard(
-                                        isOpen: gripperIsOpen,
-                                        enabled: canControl,
-                                        busy:
-                                            _togglingGripper ||
-                                            esp32.sendingCommand,
-                                        onTap: () =>
-                                            _toggleGripper(robot, esp32),
-                                      ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
                               ),
 
-                              // 3. Emergency Stop Button
+                              Divider(
+                                height: 1,
+                                color: Colors.white.withValues(alpha: 0.08),
+                              ),
+
+                              // 3. PRESENT & Emergency Stop Row
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  SizedBox(
-                                    height: 48,
-                                    child: ElevatedButton.icon(
-                                      onPressed: stopped
-                                          ? robot.resumeControls
-                                          : () => _handleEmergencyStop(
-                                              robot,
-                                              esp32,
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        flex: 4,
+                                        child: SizedBox(
+                                          height: 48,
+                                          child: ElevatedButton.icon(
+                                            key: const ValueKey(
+                                              'present_toggle_button',
                                             ),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: stopped
-                                            ? Colors.green.shade700
-                                            : Colors.red.shade700,
-                                        foregroundColor: Colors.white,
-                                        elevation: 4,
-                                        shadowColor:
-                                            (stopped
-                                                    ? Colors.green
-                                                    : Colors.red)
-                                                .withValues(alpha: 0.45),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            14,
+                                            onPressed:
+                                                (stopped ||
+                                                    robot.isPresetMode ||
+                                                    present.isExecuting)
+                                                ? null
+                                                : () => _togglePresentRecording(
+                                                    context,
+                                                    robot,
+                                                    present,
+                                                  ),
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor:
+                                                  present.isRecording
+                                                  ? Colors.red.shade900
+                                                        .withValues(alpha: 0.85)
+                                                  : gamePanel,
+                                              foregroundColor:
+                                                  present.isRecording
+                                                  ? Colors.redAccent
+                                                  : gameBlue,
+                                              disabledBackgroundColor: gamePanel
+                                                  .withValues(alpha: 0.45),
+                                              disabledForegroundColor: gameMuted
+                                                  .withValues(alpha: 0.5),
+                                              elevation: 2,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                  ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(14),
+                                                side: BorderSide(
+                                                  color:
+                                                      (present.isRecording
+                                                              ? Colors.redAccent
+                                                              : gameBlue)
+                                                          .withValues(
+                                                            alpha: 0.65,
+                                                          ),
+                                                ),
+                                              ),
+                                            ),
+                                            icon: Icon(
+                                              present.isRecording
+                                                  ? Icons.stop_circle_outlined
+                                                  : Icons.fiber_manual_record,
+                                              size: 16,
+                                            ),
+                                            label: Text(
+                                              present.isRecording
+                                                  ? 'STOP PRESENT'
+                                                  : 'PRESENT',
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.bold,
+                                                letterSpacing: 0.5,
+                                              ),
+                                            ),
                                           ),
                                         ),
                                       ),
-                                      icon: Icon(
-                                        stopped
-                                            ? Icons.play_arrow
-                                            : Icons.emergency,
-                                        size: 20,
-                                      ),
-                                      label: Text(
-                                        stopped
-                                            ? 'RESUME CONTROLS'
-                                            : 'EMERGENCY STOP',
-                                        style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          letterSpacing: 0.6,
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        flex: 6,
+                                        child: SizedBox(
+                                          height: 48,
+                                          child: ElevatedButton.icon(
+                                            onPressed: stopped
+                                                ? robot.resumeControls
+                                                : () => _handleEmergencyStop(
+                                                    robot,
+                                                    esp32,
+                                                  ),
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor: stopped
+                                                  ? Colors.green.shade700
+                                                  : Colors.red.shade700,
+                                              foregroundColor: Colors.white,
+                                              elevation: 4,
+                                              shadowColor:
+                                                  (stopped
+                                                          ? Colors.green
+                                                          : Colors.red)
+                                                      .withValues(alpha: 0.45),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 8,
+                                                  ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(14),
+                                              ),
+                                            ),
+                                            icon: Icon(
+                                              stopped
+                                                  ? Icons.play_arrow
+                                                  : Icons.emergency,
+                                              size: 18,
+                                            ),
+                                            label: Text(
+                                              stopped
+                                                  ? 'RESUME CONTROLS'
+                                                  : 'EMERGENCY STOP',
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.bold,
+                                                letterSpacing: 0.4,
+                                              ),
+                                            ),
+                                          ),
                                         ),
                                       ),
-                                    ),
+                                    ],
                                   ),
                                   if (stopped)
                                     const Padding(
@@ -781,6 +1062,34 @@ class _JoystickScreenState extends State<JoystickScreen> {
                                       padding: EdgeInsets.only(top: 4),
                                       child: Text(
                                         'PRESET MODE · CONTROLS LOCKED',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          color: Colors.orange,
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    )
+                                  else if (robot.isManualMode &&
+                                      !esp32.connected)
+                                    const Padding(
+                                      padding: EdgeInsets.only(top: 4),
+                                      child: Text(
+                                        'OFFLINE · CONNECT ESP32 IN SETTINGS',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          color: Colors.orange,
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    )
+                                  else if (robot.isManualMode &&
+                                      !robot.isFullyCalibrated)
+                                    const Padding(
+                                      padding: EdgeInsets.only(top: 4),
+                                      child: Text(
+                                        'CALIBRATE ACTUATORS IN DIAGNOSTICS',
                                         textAlign: TextAlign.center,
                                         style: TextStyle(
                                           color: Colors.orange,
@@ -812,44 +1121,39 @@ class _JoystickScreenState extends State<JoystickScreen> {
     required String label,
     required bool active,
     required bool enabled,
-    required VoidCallback onHoldStart,
-    required VoidCallback onHoldEnd,
-    required VoidCallback onDisabledTap,
+    required void Function(PointerDownEvent) onPointerDown,
+    required void Function(PointerEvent) onPointerEnd,
   }) {
     final accent = enabled ? gameBlue : Colors.white38;
 
-    return GestureDetector(
+    return Listener(
       key: buttonKey,
-      onTapDown: enabled ? (_) => onHoldStart() : (_) => onDisabledTap(),
-      onTapUp: enabled ? (_) => onHoldEnd() : null,
-      onTapCancel: enabled ? onHoldEnd : null,
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: onPointerDown,
+      onPointerUp: onPointerEnd,
+      onPointerCancel: onPointerEnd,
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Expanded(
-            child: Container(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 90),
               width: double.infinity,
               decoration: BoxDecoration(
                 color: active
-                    ? gameBlue.withValues(alpha: 0.24)
-                    : const Color(0xFF0E182B),
-                borderRadius: BorderRadius.circular(14),
+                    ? gameBlue.withValues(alpha: 0.22)
+                    : enabled
+                    ? Colors.white.withValues(alpha: 0.03)
+                    : Colors.white.withValues(alpha: 0.015),
+                borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                  color: enabled
-                      ? gameBlue.withValues(alpha: active ? 0.95 : 0.55)
-                      : Colors.white12,
-                  width: 1.4,
+                  color: active
+                      ? gameBlue
+                      : enabled
+                      ? gameBlue.withValues(alpha: 0.35)
+                      : Colors.white10,
+                  width: 1.0,
                 ),
-                boxShadow: enabled
-                    ? [
-                        BoxShadow(
-                          color: gameBlue.withValues(
-                            alpha: active ? 0.28 : 0.12,
-                          ),
-                          blurRadius: 10,
-                        ),
-                      ]
-                    : null,
               ),
               child: Icon(
                 icon,
@@ -873,58 +1177,87 @@ class _JoystickScreenState extends State<JoystickScreen> {
     );
   }
 
-  Widget _glassCard({
-    required Widget child,
-    EdgeInsetsGeometry padding = const EdgeInsets.all(12),
-    Color? borderColor,
-  }) {
-    return Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: gamePanel.withValues(alpha: 0.88),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: borderColor ?? Colors.white.withValues(alpha: 0.10),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: gameElectric.withValues(alpha: 0.06),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: child,
-    );
-  }
-
   Widget _statusPill({
     required IconData icon,
     required String label,
     required Color color,
   }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, color: color, size: 13),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(
-              color: color,
-              fontSize: 10,
-              fontWeight: FontWeight.bold,
-            ),
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, color: color, size: 13),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(
+            color: color,
+            fontSize: 10,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 0.5,
           ),
-        ],
+        ),
+      ],
+    );
+  }
+}
+
+class _SavePresentDialog extends StatefulWidget {
+  const _SavePresentDialog();
+
+  @override
+  State<_SavePresentDialog> createState() => _SavePresentDialogState();
+}
+
+class _SavePresentDialogState extends State<_SavePresentDialog> {
+  final TextEditingController _controller = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: gamePanel,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: gameBlue.withValues(alpha: 0.35)),
       ),
+      title: const Text('SAVE PRESENT'),
+      content: TextField(
+        key: const ValueKey('save_present_name_field'),
+        controller: _controller,
+        autofocus: true,
+        maxLength: 32,
+        decoration: InputDecoration(
+          labelText: 'Present Name',
+          hintText: 'Present Name',
+          errorText: _errorText,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('CANCEL'),
+        ),
+        ElevatedButton(
+          key: const ValueKey('confirm_save_present_button'),
+          onPressed: () {
+            final value = _controller.text.trim();
+            if (value.isEmpty) {
+              setState(() {
+                _errorText = 'Enter a present name';
+              });
+              return;
+            }
+            Navigator.pop(context, value);
+          },
+          child: const Text('SAVE'),
+        ),
+      ],
     );
   }
 }

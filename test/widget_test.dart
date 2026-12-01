@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -7,12 +9,15 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:micro_robot/main.dart';
+import 'package:micro_robot/models/present_model.dart';
 import 'package:micro_robot/models/servo_model.dart';
 import 'package:micro_robot/providers/robot_provider.dart';
 import 'package:micro_robot/screens/joystick_screen.dart';
 import 'package:micro_robot/screens/presets_screen.dart';
 import 'package:micro_robot/screens/servo_screen.dart';
+import 'package:micro_robot/screens/settings_screen.dart';
 import 'package:micro_robot/services/esp32_service.dart';
+import 'package:micro_robot/services/present_service.dart';
 import 'package:micro_robot/widgets/custom_joystick.dart';
 
 void main() {
@@ -26,8 +31,9 @@ void main() {
         providers: [
           ChangeNotifierProvider(create: (_) => RobotProvider()),
           ChangeNotifierProvider(create: (_) => Esp32Service()),
+          ChangeNotifierProvider(create: (_) => PresentService()),
         ],
-        child: const MicroRobotApp(),
+        child: const MicroRobotApp(showIntro: false),
       ),
     );
     await tester.pumpAndSettle();
@@ -100,12 +106,14 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final robot = RobotProvider();
       final esp32 = Esp32Service();
+      final present = PresentService();
 
       Widget wrap(Widget child) {
         return MultiProvider(
           providers: [
             ChangeNotifierProvider.value(value: robot),
             ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
           ],
           child: MaterialApp(home: Scaffold(body: child)),
         );
@@ -115,7 +123,7 @@ void main() {
       expect(find.textContaining('DEMO MODE'), findsOneWidget);
 
       await tester.pumpWidget(wrap(const PresetsScreen()));
-      expect(find.textContaining('DEMO MODE'), findsOneWidget);
+      expect(find.textContaining('Demo Mode'), findsOneWidget);
 
       await robot.setMode(RobotMode.preset);
       await tester.pumpWidget(wrap(JoystickScreen(onExit: () {})));
@@ -130,15 +138,34 @@ void main() {
       expect(slider.onChanged, isNull);
 
       await robot.setMode(RobotMode.manual);
+      await present.savePresent(
+        name: 'Test Manual',
+        recordingMode: 'manual',
+        commands: const [
+          PresentCommand(
+            offsetMs: 0,
+            payload: {
+              'type': 'gripper',
+              'actuator': 'G1',
+              'action': 'CLOSE',
+              'open': false,
+            },
+          ),
+        ],
+      );
       await tester.pumpWidget(wrap(const PresetsScreen()));
+      expect(find.text('SAVED PRESENTS'), findsOneWidget);
+      expect(robot.canUsePresets, isFalse);
       expect(
-        find.textContaining('Preset controls are disabled'),
-        findsOneWidget,
+        present.validateExecution(
+          present: present.presents.first,
+          robot: robot,
+          esp32: esp32,
+          repeatMode: PresentRepeatMode.playOnce,
+          repeatCount: 1,
+        ),
+        isNotNull,
       );
-      final applyBtn = tester.widget<OutlinedButton>(
-        find.byType(OutlinedButton).first,
-      );
-      expect(applyBtn.onPressed, isNull);
 
       await tester.pumpWidget(wrap(const ServoScreen()));
       final enabledSlider = tester.widget<Slider>(find.byType(Slider).first);
@@ -152,7 +179,13 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       int statusCode = 200;
       final mockClient = MockClient((request) async {
-        return http.Response('ok', statusCode);
+        if (statusCode == 200) {
+          return http.Response(
+            '{"device":"Micro Robot ESP32","status":"online","wifi":"connected","ip":"192.168.4.1","mode":"manual","servo_count":4,"hardware_connected":false}',
+            200,
+          );
+        }
+        return http.Response('error', statusCode);
       });
 
       final robot = RobotProvider();
@@ -163,6 +196,7 @@ void main() {
           providers: [
             ChangeNotifierProvider.value(value: robot),
             ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
           ],
           child: MaterialApp(
             home: Scaffold(body: DashboardScreen(onNavigate: (_) {})),
@@ -200,13 +234,34 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       int controlCalls = 0;
       final mockClient = MockClient((request) async {
-        if (request.url.path == '/status') return http.Response('ok', 200);
+        if (request.url.path == '/status') {
+          return http.Response(
+            '{"device":"Micro Robot ESP32","status":"online","wifi":"connected","ip":"192.168.4.1","mode":"manual","servo_count":4,"hardware_connected":false}',
+            200,
+          );
+        }
         if (request.url.path == '/control') controlCalls++;
         return http.Response('ok', 200);
       });
 
       final robot = RobotProvider();
       final esp32 = Esp32Service(client: mockClient);
+      final present = PresentService();
+      await present.savePresent(
+        name: 'Demo Routine',
+        recordingMode: 'demo',
+        commands: const [
+          PresentCommand(
+            offsetMs: 0,
+            payload: {
+              'type': 'gripper',
+              'actuator': 'G1',
+              'action': 'CLOSE',
+              'open': false,
+            },
+          ),
+        ],
+      );
       await esp32.connect();
 
       await tester.pumpWidget(
@@ -214,13 +269,16 @@ void main() {
           providers: [
             ChangeNotifierProvider.value(value: robot),
             ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
           ],
           child: const MaterialApp(home: Scaffold(body: PresetsScreen())),
         ),
       );
 
-      await tester.tap(find.text('Apply Position').first);
-      await tester.pump();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'PLAY').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('start_present_button')));
+      await tester.pumpAndSettle();
       expect(controlCalls, 0);
 
       await tester.pumpWidget(
@@ -228,6 +286,7 @@ void main() {
           providers: [
             ChangeNotifierProvider.value(value: robot),
             ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
           ],
           child: MaterialApp(
             home: Scaffold(body: JoystickScreen(onExit: () {})),
@@ -244,7 +303,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
       await tester.pump();
       expect(controlCalls, 0);
-      expect(find.textContaining('ESP32 not connected'), findsOneWidget);
+      expect(find.textContaining('Connect ESP32'), findsOneWidget);
     },
   );
 
@@ -254,7 +313,12 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       int controlCalls = 0;
       final mockClient = MockClient((request) async {
-        if (request.url.path == '/status') return http.Response('ok', 200);
+        if (request.url.path == '/status') {
+          return http.Response(
+            '{"device":"Micro Robot ESP32","status":"online","wifi":"connected","ip":"192.168.4.1","mode":"manual","servo_count":4,"hardware_connected":false}',
+            200,
+          );
+        }
         if (request.url.path == '/control') {
           controlCalls++;
           return http.Response('error', 503);
@@ -278,6 +342,7 @@ void main() {
           providers: [
             ChangeNotifierProvider.value(value: robot),
             ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
           ],
           child: MaterialApp(
             home: Scaffold(body: JoystickScreen(onExit: () {})),
@@ -291,6 +356,9 @@ void main() {
       expect(esp32.connected, false);
       expect(esp32.connectionState, Esp32ConnectionState.error);
       expect(find.textContaining('status 503'), findsOneWidget);
+      // Failed command must retain previous confirmed OPEN state
+      expect(robot.gripperIntent, GripperIntent.open);
+      expect(find.text('OPEN'), findsOneWidget);
 
       await esp32.connect();
       robot.activateEmergencyStop();
@@ -433,7 +501,12 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final sentPayloads = <Map<String, dynamic>>[];
       final mockClient = MockClient((request) async {
-        if (request.url.path == '/status') return http.Response('ok', 200);
+        if (request.url.path == '/status') {
+          return http.Response(
+            '{"device":"Micro Robot ESP32","status":"online","wifi":"connected","ip":"192.168.4.1","mode":"manual","servo_count":4,"hardware_connected":false}',
+            200,
+          );
+        }
         if (request.url.path == '/control') {
           sentPayloads.add(
             Map<String, dynamic>.from(jsonDecode(request.body) as Map),
@@ -451,6 +524,7 @@ void main() {
           providers: [
             ChangeNotifierProvider.value(value: robot),
             ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
           ],
           child: MaterialApp(
             home: Scaffold(body: JoystickScreen(onExit: () {})),
@@ -464,14 +538,23 @@ void main() {
       expect(find.textContaining('WRIST'), findsNothing);
       expect(find.byType(CustomJoystick), findsOneWidget);
 
-      // Demo Mode: no HTTP commands sent, gripper visual state transitions OPEN -> CLOSED
+      // Demo Mode: no HTTP commands sent, gripper visual state transitions OPEN -> CLOSED -> OPEN
       final gripperToggle = find.byKey(const ValueKey('gripper_toggle_button'));
+      expect(find.byKey(const ValueKey('gripper_visual_open')), findsOneWidget);
       expect(find.text('OPEN'), findsOneWidget);
       expect(find.text('TAP TO CLOSE'), findsOneWidget);
       await tester.tap(gripperToggle);
       await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('gripper_visual_closed')),
+        findsOneWidget,
+      );
       expect(find.text('CLOSED'), findsOneWidget);
       expect(find.text('TAP TO OPEN'), findsOneWidget);
+
+      await tester.tap(gripperToggle);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('gripper_visual_open')), findsOneWidget);
       expect(sentPayloads, isEmpty);
 
       // Manual Mode without calibration: blocks hardware commands
@@ -481,6 +564,13 @@ void main() {
       await tester.pump();
       expect(sentPayloads, isEmpty);
       expect(find.textContaining('Calibration required'), findsOneWidget);
+
+      // Uncalibrated J3 blocks physical Elbow movement
+      final extendBtn = find.byKey(const ValueKey('elbow_extend_button'));
+      final bendBtn = find.byKey(const ValueKey('elbow_bend_button'));
+      await tester.tap(extendBtn);
+      await tester.pump();
+      expect(sentPayloads, isEmpty);
 
       // Calibrate all 4 actuators
       for (final key in ['Base', 'Shoulder', 'Elbow', 'Gripper']) {
@@ -493,18 +583,18 @@ void main() {
       }
       await tester.pump();
 
-      // Gripper CLOSE -> OPEN toggle sends G1 OPEN then G1 CLOSE
+      // Gripper OPEN -> CLOSE -> OPEN toggle sends G1 CLOSE then G1 OPEN
       await tester.tap(gripperToggle);
       await tester.pumpAndSettle();
       expect(sentPayloads.last['type'], 'gripper');
       expect(sentPayloads.last['actuator'], 'G1');
-      expect(sentPayloads.last['action'], 'OPEN');
-      expect(find.text('OPEN'), findsOneWidget);
+      expect(sentPayloads.last['action'], 'CLOSE');
+      expect(find.text('CLOSED'), findsOneWidget);
 
       await tester.tap(gripperToggle);
       await tester.pumpAndSettle();
-      expect(sentPayloads.last['action'], 'CLOSE');
-      expect(find.text('CLOSED'), findsOneWidget);
+      expect(sentPayloads.last['action'], 'OPEN');
+      expect(find.text('OPEN'), findsOneWidget);
 
       // Diagonal joystick movement (J1 Base & J2 Shoulder) + neutral on release
       final joystickFinder = find.byKey(const ValueKey('joystick_primary'));
@@ -528,9 +618,7 @@ void main() {
       expect(sentPayloads.last['x'], 0.0);
       expect(sentPayloads.last['y'], 0.0);
 
-      // Elbow EXTEND & BEND arrow buttons (J3): press, hold, release, and respect calibrated limits
-      final extendBtn = find.byKey(const ValueKey('elbow_extend_button'));
-      final bendBtn = find.byKey(const ValueKey('elbow_bend_button'));
+      // Elbow EXTEND & BEND arrow buttons (J3): press, hold, release, cancel, and calibrated limits
       expect(extendBtn, findsOneWidget);
       expect(bendBtn, findsOneWidget);
 
@@ -550,11 +638,14 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(sentPayloads.length, afterExtendCount);
 
+      // Pointer cancellation also stops movement updates
       final bendGesture = await tester.startGesture(tester.getCenter(bendBtn));
       await tester.pump(const Duration(milliseconds: 260));
-      await bendGesture.up();
+      await bendGesture.cancel();
       await tester.pump();
-      expect(sentPayloads.last['motor'], 'J3');
+      final afterCancelCount = sentPayloads.length;
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(sentPayloads.length, afterCancelCount);
       expect(
         (robot.angles['Elbow']!) >= 20 && (robot.angles['Elbow']!) <= 170,
         true,
@@ -578,7 +669,12 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       int controlCalls = 0;
       final mockClient = MockClient((request) async {
-        if (request.url.path == '/status') return http.Response('ok', 200);
+        if (request.url.path == '/status') {
+          return http.Response(
+            '{"device":"Micro Robot ESP32","status":"online","wifi":"connected","ip":"192.168.4.1","mode":"manual","servo_count":4,"hardware_connected":false}',
+            200,
+          );
+        }
         if (request.url.path == '/control') {
           controlCalls++;
           await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -603,6 +699,7 @@ void main() {
           providers: [
             ChangeNotifierProvider.value(value: robot),
             ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
           ],
           child: MaterialApp(
             home: Scaffold(body: JoystickScreen(onExit: () {})),
@@ -623,44 +720,798 @@ void main() {
   );
 
   testWidgets(
-    '5-tab navigation (Home, Control, Diagnostics, Settings, Presets) and 4-actuator Diagnostics work without Wrist',
+    '4-tab navigation (Home, Control, Settings, Presets) and Home START ENGINE checks work safely',
     (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
+      int controlCalls = 0;
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          return http.Response(
+            '{"device":"Micro Robot ESP32","status":"online","wifi":"connected","ip":"192.168.4.1","mode":"manual","servo_count":4,"hardware_connected":false}',
+            200,
+          );
+        }
+        if (request.url.path == '/control') controlCalls++;
+        return http.Response('ok', 200);
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: mockClient);
 
       await tester.pumpWidget(
         MultiProvider(
           providers: [
-            ChangeNotifierProvider(create: (_) => RobotProvider()),
-            ChangeNotifierProvider(create: (_) => Esp32Service()),
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
           ],
-          child: const MicroRobotApp(),
+          child: const MicroRobotApp(showIntro: false),
         ),
       );
       await tester.pumpAndSettle();
 
+      // Verify 4 navigation destinations (no Diagnostics or Servos tab)
+      expect(find.byType(NavigationDestination), findsNWidgets(4));
       expect(find.text('Home'), findsOneWidget);
-      expect(find.text('Control'), findsOneWidget);
-      expect(find.text('Diagnostics'), findsNWidgets(2));
-      expect(find.text('Settings'), findsOneWidget);
-      expect(find.text('Presets'), findsNWidgets(2));
+      expect(find.text('Control'), findsNWidgets(2)); // Nav + QuickCard
+      expect(find.text('Settings'), findsNWidgets(2)); // Nav + QuickCard
+      expect(find.text('Presets'), findsNWidgets(2)); // Nav + QuickCard
+      expect(find.text('Diagnostics'), findsNothing);
       expect(find.text('Servos'), findsNothing);
-      expect(find.text('Not Ready'), findsOneWidget);
+      expect(find.text('START ROBOT'), findsOneWidget);
+      expect(find.text('SYSTEM CHECK & INITIALIZATION'), findsOneWidget);
 
-      await tester.tap(find.byType(NavigationDestination).at(2));
+      // 1. Demo Mode + 0/4 calibrated -> WARNING + loading state
+      final startBtn = find.byKey(const ValueKey('start_robot_button'));
+      await tester.ensureVisible(startBtn);
+      await tester.tap(startBtn);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('INITIALIZING...'), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(find.text('ROBOT CHECK · WARNING'), findsOneWidget);
+      expect(find.text('NOT TESTED'), findsOneWidget);
+      expect(controlCalls, 0);
+      await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
 
-      expect(find.text('START AUTOMATIC CHECK'), findsOneWidget);
-      await tester.tap(find.text('START AUTOMATIC CHECK'));
+      // 2. Manual Mode + Offline ESP32 -> FAILED
+      await robot.setMode(RobotMode.manual);
+      await tester.pump();
+      await tester.tap(startBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('ROBOT CHECK · FAILED'), findsOneWidget);
+      expect(find.text('Enter Control'), findsNothing);
+      expect(controlCalls, 0);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+
+      // 3. Connect ESP32 + 4/4 calibrated + Emergency Stop -> FAILED
+      await esp32.connect();
+      for (final key in ['Base', 'Shoulder', 'Elbow', 'Gripper']) {
+        await robot.saveJointCalibration(
+          key,
+          minLimit: 20,
+          maxLimit: 170,
+          center: 90,
+        );
+      }
+      robot.activateEmergencyStop();
+      await tester.pump();
+      await tester.tap(startBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('ROBOT CHECK · FAILED'), findsOneWidget);
+      expect(controlCalls, 0);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+
+      // 4. Resume Emergency Stop -> READY with Enter Control button
+      robot.resumeControls();
+      await tester.pump();
+      await tester.tap(startBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('ROBOT CHECK · READY'), findsOneWidget);
+      expect(find.text('Enter Control'), findsOneWidget);
+      expect(controlCalls, 0);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'PRESENT button toggles recording, hides timeline/counters, records Demo commands without HTTP, saves, persists, renames, and deletes',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      int controlCalls = 0;
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          return http.Response(
+            '{"device":"Micro Robot ESP32","status":"online","wifi":"connected","ip":"192.168.4.1","mode":"manual","servo_count":4,"hardware_connected":false}',
+            200,
+          );
+        }
+        if (request.url.path == '/control') controlCalls++;
+        return http.Response('ok', 200);
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: mockClient);
+      final present = PresentService();
+      await esp32.connect();
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: JoystickScreen(onExit: () {})),
+          ),
+        ),
+      );
+
+      // Old SAVE button removed; PRESENT toggle shown
+      expect(find.byKey(const ValueKey('control_save_button')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('present_toggle_button')),
+        findsOneWidget,
+      );
+      expect(find.text('PRESENT'), findsOneWidget);
+
+      // Start PRESENT recording
+      await tester.tap(find.byKey(const ValueKey('present_toggle_button')));
+      await tester.pump();
+      expect(present.isRecording, isTrue);
+      expect(find.text('STOP PRESENT'), findsOneWidget);
+      expect(find.text('REC'), findsOneWidget);
+
+      // Perform joystick, elbow, and gripper open/close commands in Demo Mode
+      final joystickFinder = find.byKey(const ValueKey('joystick_primary'));
+      final g = await tester.startGesture(
+        tester.getCenter(joystickFinder) + const Offset(30, -20),
+      );
+      await tester.pump(const Duration(milliseconds: 25));
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 25));
+
+      await tester.tap(find.byKey(const ValueKey('elbow_extend_button')));
+      await tester.pump(const Duration(milliseconds: 25));
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
+      await tester.pump(const Duration(milliseconds: 25));
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
+      await tester.pumpAndSettle();
+
+      // Demo Mode never sends HTTP /control commands
+      expect(controlCalls, 0);
+      expect(present.recordedCount, greaterThanOrEqualTo(4));
+
+      // Stop PRESENT recording -> opens SAVE PRESENT dialog
+      await tester.tap(find.byKey(const ValueKey('present_toggle_button')));
+      await tester.pumpAndSettle();
+      expect(present.isRecording, isFalse);
+      expect(find.text('SAVE PRESENT'), findsOneWidget);
+
+      // Empty name rejected
+      await tester.tap(
+        find.byKey(const ValueKey('confirm_save_present_button')),
+      );
+      await tester.pump();
+      expect(find.text('Enter a present name'), findsOneWidget);
+      expect(present.presents, isEmpty);
+
+      // Save valid PRESENT
+      await tester.enterText(
+        find.byKey(const ValueKey('save_present_name_field')),
+        'Pick Cycle',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('confirm_save_present_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pick Cycle saved to Saved Presents'), findsOneWidget);
+      expect(present.presents.length, 1);
+      final saved = present.presents.first;
+      expect(saved.name, 'Pick Cycle');
+      expect(saved.recordingMode, 'demo');
+      expect(
+        saved.commands.any((c) => c.payload['type'] == 'joystick'),
+        isTrue,
+      );
+      expect(saved.commands.any((c) => c.payload['motor'] == 'J3'), isTrue);
+      expect(
+        saved.commands.where((c) => c.payload['type'] == 'gripper').length,
+        2,
+      );
+
+      // Test canceling SAVE PRESENT discards recording
+      ScaffoldMessenger.of(
+        tester.element(find.byType(JoystickScreen)),
+      ).clearSnackBars();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('present_toggle_button')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('present_toggle_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('CANCEL'));
+      await tester.pumpAndSettle();
+      expect(present.presents.length, 1);
+
+      // Appears on SAVED PRESENTS screen, does NOT auto-execute
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
+          ],
+          child: const MaterialApp(home: Scaffold(body: PresetsScreen())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('SAVED PRESENTS'), findsOneWidget);
+      expect(find.text('Pick Cycle'), findsOneWidget);
+      expect(find.text('DEMO'), findsOneWidget);
+      expect(present.isExecuting, isFalse);
+
+      // Persists after simulated restart
+      final restartedPresent = PresentService();
+      await tester.pump();
+      expect(restartedPresent.presents.length, 1);
+      expect(restartedPresent.presents.first.name, 'Pick Cycle');
+
+      // Rename PRESENT
+      await tester.tap(find.widgetWithText(OutlinedButton, 'RENAME').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('rename_present_field')),
+        'Renamed Cycle',
+      );
+      await tester.tap(find.text('SAVE'));
+      await tester.pumpAndSettle();
+      expect(find.text('Renamed Cycle'), findsOneWidget);
+
+      // Delete PRESENT
+      await tester.tap(find.byIcon(Icons.delete_outline).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('DELETE'));
+      await tester.pumpAndSettle();
+      expect(present.presents, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Manual PRESENT records only HTTP 200 commands, ignores failed HTTP commands, and blocks Demo PRESENT on physical hardware',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      bool failNext = false;
+      final sentPayloads = <Map<String, dynamic>>[];
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          return http.Response(
+            '{"device":"Micro Robot ESP32","status":"online","wifi":"connected","ip":"192.168.4.1","mode":"manual","servo_count":4,"hardware_connected":false}',
+            200,
+          );
+        }
+        if (request.url.path == '/control') {
+          if (failNext) {
+            return http.Response('fail', 503);
+          }
+          sentPayloads.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response('ok', 200);
+        }
+        return http.Response('ok', 200);
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: mockClient);
+      final present = PresentService();
+      await esp32.connect();
+      await robot.setMode(RobotMode.manual);
+      for (final joint in ['Base', 'Shoulder', 'Elbow', 'Gripper']) {
+        await robot.saveJointCalibration(
+          joint,
+          minLimit: 0,
+          maxLimit: 180,
+          center: 90,
+        );
+      }
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: JoystickScreen(onExit: () {})),
+          ),
+        ),
+      );
+
+      // Start recording in Manual Mode
+      await tester.tap(find.byKey(const ValueKey('present_toggle_button')));
       await tester.pump();
 
-      expect(find.textContaining('Diagnostic Summary'), findsOneWidget);
-      expect(find.text('NOT TESTED'), findsOneWidget);
-      expect(find.text('0/4 actuators verified'), findsOneWidget);
-      expect(find.text('J1 · BASE (MG996R)'), findsOneWidget);
-      expect(find.text('J2 · SHOULDER (MG996R)'), findsOneWidget);
-      expect(find.text('J3 · ELBOW (MG996R)'), findsOneWidget);
-      expect(find.text('G1 · GRIPPER (MG90S)'), findsOneWidget);
-      expect(find.textContaining('Wrist'), findsNothing);
+      // 1st command succeeds (HTTP 200) -> recorded
+      await tester.tap(find.byKey(const ValueKey('elbow_extend_button')));
+      await tester.pumpAndSettle();
+      expect(present.recordedCount, 1);
+
+      // 2nd command fails (HTTP 503) -> NOT recorded
+      failNext = true;
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
+      await tester.pumpAndSettle();
+      expect(present.recordedCount, 1);
+
+      // 3rd command succeeds (HTTP 200) after reconnect -> recorded
+      failNext = false;
+      await esp32.connect();
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
+      await tester.pumpAndSettle();
+      expect(present.recordedCount, 2);
+
+      // Stop and save Manual PRESENT
+      ScaffoldMessenger.of(
+        tester.element(find.byType(JoystickScreen)),
+      ).clearSnackBars();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('present_toggle_button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('save_present_name_field')),
+        'Manual Run',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('confirm_save_present_button')),
+      );
+      await tester.pumpAndSettle();
+
+      // Demo PRESENT cannot execute on physical hardware (Preset Mode)
+      await present.savePresent(
+        name: 'Demo Only',
+        recordingMode: 'demo',
+        commands: const [
+          PresentCommand(
+            offsetMs: 0,
+            payload: {
+              'type': 'gripper',
+              'actuator': 'G1',
+              'action': 'CLOSE',
+              'open': false,
+            },
+          ),
+        ],
+      );
+      await robot.setMode(RobotMode.preset);
+
+      final demoPresent = present.presents.firstWhere(
+        (p) => p.name == 'Demo Only',
+      );
+      final demoValidation = present.validateExecution(
+        present: demoPresent,
+        robot: robot,
+        esp32: esp32,
+        repeatMode: PresentRepeatMode.playOnce,
+        repeatCount: 1,
+      );
+      expect(demoValidation, isNotNull);
+
+      final demoStarted = await present.startExecution(
+        present: demoPresent,
+        robot: robot,
+        esp32: esp32,
+        repeatMode: PresentRepeatMode.playOnce,
+      );
+      expect(demoStarted, isFalse);
+
+      // Manual PRESENT executes in Preset Mode with default PLAY ONCE and REPEAT N TIMES
+      sentPayloads.clear();
+      final manualPresent = present.presents.firstWhere(
+        (p) => p.name == 'Manual Run',
+      );
+      final okRepeat = await tester.runAsync(
+        () => present.startExecution(
+          present: manualPresent,
+          robot: robot,
+          esp32: esp32,
+          repeatMode: PresentRepeatMode.repeatN,
+          repeatCount: 2,
+        ),
+      );
+      expect(okRepeat, isTrue);
+      expect(sentPayloads.length, 4); // 2 commands * 2 cycles
+      expect(sentPayloads[0]['motor'], 'J3');
+      expect(sentPayloads[1]['type'], 'gripper');
+      expect(sentPayloads[2]['motor'], 'J3');
+      expect(sentPayloads[3]['type'], 'gripper');
+    },
+  );
+
+  test(
+    'PRESENT playback safety: continuous stop, Emergency Stop, disconnect, calibration/limits, and no simultaneous record+play',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      bool disconnectedMidway = false;
+      int sentCount = 0;
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          return http.Response(
+            '{"device":"Micro Robot ESP32","status":"online","wifi":"connected","ip":"192.168.4.1","mode":"manual","servo_count":4,"hardware_connected":false}',
+            200,
+          );
+        }
+        if (request.url.path == '/control') {
+          sentCount++;
+          if (disconnectedMidway && sentCount >= 2) {
+            return http.Response('disconnected', 503);
+          }
+          return http.Response('ok', 200);
+        }
+        return http.Response('ok', 200);
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: mockClient);
+      final present = PresentService();
+      await esp32.connect();
+      await robot.setMode(RobotMode.preset);
+      for (final joint in ['Base', 'Shoulder', 'Elbow', 'Gripper']) {
+        await robot.saveJointCalibration(
+          joint,
+          minLimit: 20,
+          maxLimit: 160,
+          center: 90,
+        );
+      }
+
+      final saved = await present.savePresent(
+        name: 'Loop Routine',
+        recordingMode: 'manual',
+        commands: const [
+          PresentCommand(
+            offsetMs: 10,
+            payload: {
+              'type': 'servo',
+              'motor': 'J3',
+              'servo': 'Elbow',
+              'angle': 100,
+              'speed': 60,
+            },
+          ),
+          PresentCommand(
+            offsetMs: 10,
+            payload: {
+              'type': 'gripper',
+              'actuator': 'G1',
+              'action': 'CLOSE',
+              'open': false,
+            },
+          ),
+        ],
+      );
+      expect(saved, isNotNull);
+
+      // 1. Out-of-range calibrated angle is blocked
+      final outOfRange = RobotPresent(
+        id: 'bad1',
+        name: 'Bad Angle',
+        createdAt: DateTime.now(),
+        totalDurationMs: 0,
+        recordingMode: 'manual',
+        commands: const [
+          PresentCommand(
+            offsetMs: 0,
+            payload: {
+              'type': 'servo',
+              'motor': 'J3',
+              'servo': 'Elbow',
+              'angle': 175,
+              'speed': 50,
+            },
+          ),
+        ],
+      );
+      expect(
+        present.validateExecution(
+          present: outOfRange,
+          robot: robot,
+          esp32: esp32,
+          repeatMode: PresentRepeatMode.playOnce,
+          repeatCount: 1,
+        ),
+        contains('calibrated joint limits'),
+      );
+
+      // 2. Continuous mode loops and prevents simultaneous recording until STOP PRESENT
+      final continuousFuture = present.startExecution(
+        present: saved!,
+        robot: robot,
+        esp32: esp32,
+        repeatMode: PresentRepeatMode.continuous,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      expect(present.isExecuting, isTrue);
+      expect(present.startRecording(robot), isFalse);
+      present.stopExecution();
+      final contResult = await continuousFuture;
+      expect(contResult, isFalse);
+      expect(present.isExecuting, isFalse);
+
+      // 3. Emergency Stop stops execution immediately
+      final estopFuture = present.startExecution(
+        present: saved,
+        robot: robot,
+        esp32: esp32,
+        repeatMode: PresentRepeatMode.continuous,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      robot.activateEmergencyStop();
+      expect(await estopFuture, isFalse);
+      robot.resumeControls();
+
+      // 4. Failed/disconnected command during execution stops immediately
+      sentCount = 0;
+      disconnectedMidway = true;
+      final failResult = await present.startExecution(
+        present: saved,
+        robot: robot,
+        esp32: esp32,
+        repeatMode: PresentRepeatMode.playOnce,
+      );
+      expect(failResult, isFalse);
+      expect(present.lastExecutionError, isTrue);
+      expect(present.executionMessage, isNotNull);
+    },
+  );
+
+  testWidgets(
+    'IntroScreen animates welcome text, handles video fallback cleanly, and GET STARTED transitions to dashboard without sending ESP32 commands',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      int controlCalls = 0;
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          return http.Response(
+            '{"device":"Micro Robot ESP32","status":"online","wifi":"connected","ip":"192.168.4.1","mode":"manual","servo_count":4,"hardware_connected":false}',
+            200,
+          );
+        }
+        if (request.url.path == '/control') controlCalls++;
+        return http.Response('ok', 200);
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: mockClient);
+
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
+          ],
+          child: const MicroRobotApp(),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('MICRO ROBOT'), findsNothing);
+      expect(find.text('3DOF'), findsNothing);
+      expect(find.text('WELCOME TO'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('intro_get_started_button')),
+        findsOneWidget,
+      );
+
+      // Advance full intro animation sequence
+      for (int i = 0; i < 45; i++) {
+        await tester.pump(const Duration(milliseconds: 70));
+      }
+
+      expect(
+        find.textContaining('MICRO ROBOT CONTROLLER', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('CONTROL. CREATE. AUTOMATE.'), findsNothing);
+      expect(find.text('3DOF ROBOTIC ARM · ESP32 WI-FI CONTROL'), findsNothing);
+
+      // Tap GET STARTED -> transitions smoothly to MainScreen without sending commands
+      await tester.tap(find.byKey(const ValueKey('intro_get_started_button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+
+      expect(find.text('START ROBOT'), findsOneWidget);
+      expect(controlCalls, 0);
+      expect(robot.isDemoMode, isTrue);
+    },
+  );
+
+  test(
+    'Esp32Service handles GET /status, offline, malformed JSON, timeout, and reconnection without sending motor commands',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      int controlCalls = 0;
+      String scenario = 'ok';
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/control') {
+          controlCalls++;
+          return http.Response('ok', 200);
+        }
+        if (request.url.path == '/status') {
+          switch (scenario) {
+            case 'ok':
+              return http.Response(
+                jsonEncode({
+                  'device': 'Micro Robot ESP32',
+                  'status': 'online',
+                  'wifi': 'connected',
+                  'ip': '192.168.4.1',
+                  'mode': 'manual',
+                  'servo_count': 4,
+                  'hardware_connected': false,
+                }),
+                200,
+              );
+            case 'offline':
+              throw const SocketException('Network unreachable');
+            case 'malformed':
+              return http.Response('{not valid json', 200);
+            case 'wrong_device':
+              return http.Response(
+                jsonEncode({'device': 'Other Device', 'status': 'online'}),
+                200,
+              );
+            case 'timeout':
+              throw TimeoutException('Timed out');
+          }
+        }
+        return http.Response('not found', 404);
+      });
+
+      final esp32 = Esp32Service(client: mockClient);
+      expect(esp32.ipAddress, '192.168.4.1');
+      expect(esp32.baseUrl, 'http://192.168.4.1');
+      expect(esp32.connectionState, Esp32ConnectionState.disconnected);
+
+      // 1. Successful GET /status
+      expect(await esp32.connect(), isTrue);
+      expect(esp32.connectionState, Esp32ConnectionState.connected);
+      expect(esp32.lastStatus?.device, 'Micro Robot ESP32');
+      expect(esp32.lastStatus?.servoCount, 4);
+      expect(esp32.lastStatus?.hardwareConnected, isFalse);
+      expect(esp32.lastConnectedAt, isNotNull);
+      expect(controlCalls, 0);
+
+      // 2. ESP32 offline (SocketException)
+      scenario = 'offline';
+      expect(await esp32.testConnection(), isFalse);
+      expect(esp32.connected, isFalse);
+      expect(esp32.connectionState, Esp32ConnectionState.error);
+      expect(esp32.errorMessage, contains('Could not reach ESP32'));
+
+      // 3. Malformed JSON & wrong device identity
+      scenario = 'malformed';
+      expect(await esp32.testConnection(), isFalse);
+      expect(esp32.connectionState, Esp32ConnectionState.error);
+      expect(esp32.errorMessage, contains('Malformed'));
+
+      scenario = 'wrong_device';
+      expect(await esp32.testConnection(), isFalse);
+      expect(esp32.connectionState, Esp32ConnectionState.error);
+
+      // 4. Timeout
+      scenario = 'timeout';
+      expect(await esp32.testConnection(), isFalse);
+      expect(esp32.connectionState, Esp32ConnectionState.error);
+      expect(esp32.errorMessage, contains('timed out'));
+
+      // 5. Reconnection
+      scenario = 'ok';
+      expect(await esp32.reconnect(), isTrue);
+      expect(esp32.connectionState, Esp32ConnectionState.connected);
+      expect(esp32.errorMessage, isNull);
+      expect(controlCalls, 0);
+    },
+  );
+
+  testWidgets(
+    'Dashboard and Settings display ESP32 /status info, hardware_connected=false, and safe Test Connection button',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      int statusCalls = 0;
+      int controlCalls = 0;
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          statusCalls++;
+          return http.Response(
+            jsonEncode({
+              'device': 'Micro Robot ESP32',
+              'status': 'online',
+              'wifi': 'connected',
+              'ip': '192.168.4.1',
+              'mode': 'manual',
+              'servo_count': 4,
+              'hardware_connected': false,
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/control') controlCalls++;
+        return http.Response('ok', 200);
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: mockClient);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
+          ],
+          child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
+        ),
+      );
+
+      expect(find.text('Disconnected'), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('settings_test_connection_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('settings_test_connection_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(statusCalls, 1);
+      expect(controlCalls, 0);
+      expect(find.text('Connected'), findsOneWidget);
+      expect(find.textContaining('Micro Robot ESP32'), findsOneWidget);
+      expect(find.textContaining('Servos: Not connected'), findsOneWidget);
+      expect(
+        find.textContaining('Last successful connection:'),
+        findsOneWidget,
+      );
+
+      // Verify Dashboard displays the same status without claiming servos connected
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: DashboardScreen(onNavigate: (_) {})),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('ESP32 Connected'), findsOneWidget);
+      expect(find.textContaining('Servos not connected'), findsOneWidget);
+      expect(find.textContaining('Last connected:'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('dashboard_reconnect_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(statusCalls, 2);
+      expect(controlCalls, 0);
     },
   );
 }

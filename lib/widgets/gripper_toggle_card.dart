@@ -5,14 +5,18 @@ class GripperToggleCard extends StatefulWidget {
   final bool isOpen;
   final bool enabled;
   final bool busy;
+  final bool isDemoMode;
   final VoidCallback onTap;
+  final VoidCallback? onDisabledTap;
 
   const GripperToggleCard({
     super.key,
     required this.isOpen,
     required this.enabled,
     required this.busy,
+    this.isDemoMode = false,
     required this.onTap,
+    this.onDisabledTap,
   });
 
   @override
@@ -29,7 +33,7 @@ class _GripperToggleCardState extends State<GripperToggleCard>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 260),
+      duration: const Duration(milliseconds: 300),
       value: widget.isOpen ? 1.0 : 0.0,
     );
     _openFactor = CurvedAnimation(
@@ -58,7 +62,7 @@ class _GripperToggleCardState extends State<GripperToggleCard>
 
   @override
   Widget build(BuildContext context) {
-    final cyan = const Color(0xFF38BDF8);
+    const cyan = Color(0xFF38BDF8);
     final accent = widget.enabled ? cyan : Colors.white38;
     final stateLabel = widget.isOpen ? 'OPEN' : 'CLOSED';
     final nextActionLabel = widget.isOpen ? 'TAP TO CLOSE' : 'TAP TO OPEN';
@@ -67,35 +71,12 @@ class _GripperToggleCardState extends State<GripperToggleCard>
       color: Colors.transparent,
       child: InkWell(
         key: const ValueKey('gripper_toggle_button'),
-        onTap: widget.enabled && !widget.busy ? widget.onTap : null,
-        borderRadius: BorderRadius.circular(14),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: widget.enabled
-                  ? [cyan.withValues(alpha: 0.14), const Color(0xFF0E182A)]
-                  : const [Color(0xFF141D2D), Color(0xFF0E1523)],
-            ),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: widget.enabled
-                  ? cyan.withValues(alpha: 0.65)
-                  : Colors.white12,
-              width: 1.4,
-            ),
-            boxShadow: widget.enabled
-                ? [
-                    BoxShadow(
-                      color: cyan.withValues(alpha: 0.16),
-                      blurRadius: 10,
-                      spreadRadius: 0,
-                    ),
-                  ]
-                : null,
-          ),
+        onTap: widget.busy
+            ? null
+            : (widget.enabled ? widget.onTap : widget.onDisabledTap),
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
           child: Row(
             children: [
               Expanded(
@@ -106,6 +87,9 @@ class _GripperToggleCardState extends State<GripperToggleCard>
                     animation: _openFactor,
                     builder: (context, _) {
                       return CustomPaint(
+                        key: ValueKey(
+                          'gripper_visual_${widget.isOpen ? "open" : "closed"}',
+                        ),
                         painter: _GripperLinkagePainter(
                           openFactor: _openFactor.value,
                           enabled: widget.enabled,
@@ -115,7 +99,7 @@ class _GripperToggleCardState extends State<GripperToggleCard>
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 10),
               Expanded(
                 flex: 5,
                 child: Column(
@@ -123,12 +107,12 @@ class _GripperToggleCardState extends State<GripperToggleCard>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'GRIPPER',
+                      widget.isDemoMode ? 'DEMO · SIMULATED' : 'ACTUATOR STATE',
                       style: TextStyle(
-                        color: widget.enabled ? Colors.white70 : Colors.white38,
-                        fontSize: 10,
+                        color: widget.enabled ? Colors.white60 : Colors.white38,
+                        fontSize: 9,
                         fontWeight: FontWeight.bold,
-                        letterSpacing: 1.0,
+                        letterSpacing: 0.8,
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -136,14 +120,14 @@ class _GripperToggleCardState extends State<GripperToggleCard>
                       stateLabel,
                       style: TextStyle(
                         color: accent,
-                        fontSize: 18,
+                        fontSize: 20,
                         fontWeight: FontWeight.bold,
                         letterSpacing: 1.0,
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 4),
                     widget.busy
-                        ? SizedBox(
+                        ? const SizedBox(
                             width: 14,
                             height: 14,
                             child: CircularProgressIndicator(
@@ -151,15 +135,30 @@ class _GripperToggleCardState extends State<GripperToggleCard>
                               color: cyan,
                             ),
                           )
-                        : Text(
-                            nextActionLabel,
-                            style: TextStyle(
+                        : Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
                               color: widget.enabled
-                                  ? Colors.white60
-                                  : Colors.white30,
-                              fontSize: 9,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 0.6,
+                                  ? cyan.withValues(alpha: 0.12)
+                                  : Colors.white.withValues(alpha: 0.04),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: widget.enabled
+                                    ? cyan.withValues(alpha: 0.35)
+                                    : Colors.white12,
+                              ),
+                            ),
+                            child: Text(
+                              widget.enabled ? nextActionLabel : 'LOCKED',
+                              style: TextStyle(
+                                color: widget.enabled ? cyan : Colors.white30,
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 0.6,
+                              ),
                             ),
                           ),
                   ],
@@ -188,7 +187,6 @@ class _GripperLinkagePainter extends CustomPainter {
     final baseY = size.height * 0.88;
     final cyan = enabled ? const Color(0xFF38BDF8) : Colors.white38;
 
-    // Subtle glow behind gripper
     if (enabled) {
       canvas.drawCircle(
         Offset(cx, size.height * 0.45),
@@ -199,7 +197,7 @@ class _GripperLinkagePainter extends CustomPainter {
       );
     }
 
-    // Mechanical linkage base hub
+    // Stationary mechanical linkage base hub
     final hubRect = RRect.fromRectAndRadius(
       Rect.fromCenter(
         center: Offset(cx, baseY - 6),
@@ -217,7 +215,6 @@ class _GripperLinkagePainter extends CustomPainter {
         ..strokeWidth = 1.2,
     );
 
-    // Center servo horn pivot
     canvas.drawCircle(
       Offset(cx, baseY - 12),
       6,
@@ -225,10 +222,10 @@ class _GripperLinkagePainter extends CustomPainter {
     );
     canvas.drawCircle(Offset(cx, baseY - 12), 2.5, Paint()..color = cyan);
 
-    // Synchronized dual curved fingers:
-    // openFactor = 0.0 -> fingers together (closed)
-    // openFactor = 1.0 -> fingers spread apart (open)
-    final spreadAngle = 0.08 + openFactor * 0.48; // radians from vertical
+    // Symmetrical synchronized fingers:
+    // openFactor = 0.0 -> fingers together (CLOSED)
+    // openFactor = 1.0 -> fingers separated (OPEN)
+    final spreadAngle = 0.06 + openFactor * 0.52;
     final fingerLength = size.height * 0.56;
 
     for (final side in [-1.0, 1.0]) {
@@ -247,7 +244,6 @@ class _GripperLinkagePainter extends CustomPainter {
         ..lineTo(knuckle.dx, knuckle.dy)
         ..lineTo(tip.dx, tip.dy);
 
-      // Glow stroke
       canvas.drawPath(
         fingerPath,
         Paint()
@@ -258,7 +254,6 @@ class _GripperLinkagePainter extends CustomPainter {
           ..strokeWidth = 8,
       );
 
-      // Metallic finger body
       canvas.drawPath(
         fingerPath,
         Paint()
@@ -269,7 +264,6 @@ class _GripperLinkagePainter extends CustomPainter {
           ..strokeWidth = 4.5,
       );
 
-      // Pivot & knuckle pins
       canvas.drawCircle(pivot, 3, Paint()..color = cyan);
       canvas.drawCircle(knuckle, 2.5, Paint()..color = cyan);
     }
