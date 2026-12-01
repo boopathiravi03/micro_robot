@@ -287,7 +287,10 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
     final progressValue = _phase == _StartupPhase.completed
         ? 1.0
         : status != null && status.selfTestProgress > 0
-        ? (status.selfTestProgress / 100.0).clamp(0.0, 1.0)
+        ? (status.selfTestProgress <= 4
+                  ? status.selfTestProgress / 4.0
+                  : status.selfTestProgress / 100.0)
+              .clamp(0.0, 1.0)
         : _highestServoIndex >= 0
         ? ((_highestServoIndex + 1) / _servos.length).clamp(0.0, 1.0)
         : 0.0;

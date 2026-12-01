@@ -657,8 +657,12 @@ class Esp32Service extends ChangeNotifier {
       // Structured 4xx protocol/safety rejections mean the ESP32 IS still reachable;
       // do not mark the device disconnected for dry-run, E-stop, or validation errors.
       if (response.statusCode >= 400 && response.statusCode < 500) {
+        final isEstop =
+            response.statusCode == 423 ||
+            (bodyJson?['emergency_stop'] as bool? ?? false);
         final errCode =
-            bodyJson?['error'] as String? ?? 'http_${response.statusCode}';
+            bodyJson?['error'] as String? ??
+            (isEstop ? 'emergency_stop_active' : 'http_${response.statusCode}');
         final msg =
             bodyJson?['message'] as String? ??
             'ESP32 rejected command (status ${response.statusCode}).';

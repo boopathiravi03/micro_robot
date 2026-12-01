@@ -1,382 +1,314 @@
+/*
+  Micro Robot - Final General ESP32 Firmware
+  Robot: 3DOF arm + independent 1-servo gripper
+  Servos: SG90 x 4
+  Board: ESP32 DevKit V1 / ESP32-WROOM
+  Wi-Fi AP: MicroRobot
+  AP password: MicroRobot@2026
+  AP IP: 192.168.4.1
+
+  IMPORTANT:
+  - Four servos require a separate regulated 5V supply.
+  - Connect ESP32 GND and servo-supply GND together.
+  - Never power four SG90 servos from the ESP32 3.3V pin.
+  - ENABLE_SERVO_OUTPUT is TRUE as requested. First power-up must be
+    performed with the arm clear of people and obstructions.
+  - Software E-stop is not a physical power disconnect.
+  - SG90 servos have no position feedback; reported angles are commanded targets.
+*/
+
 #include <WiFi.h>
 #include <WebServer.h>
+#include <ESP32Servo.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <math.h>
 #include "config.h"
 
-#if ENABLE_SERVO_OUTPUT
-  #include <ESP32Servo.h>
-#endif
-
-// ============================================================================
-// Micro Robot 3DOF – ESP32-WROOM HTTP Control Firmware
-//
-// - SoftAP MicroRobot / MicroRobot@2026 at 192.168.4.1:80
-// - Non-blocking 50 Hz ESP32Servo PWM motion loop in loop()
-// - Non-blocking sequential startup self-test (J1 -> J2 -> J3 -> G1)
-// - Serial Monitor diagnostics (never printed into HTTP response bodies)
-// - SG90 has no physical position feedback sensor: hardware_connected stays false
-// ============================================================================
-
-static const IPAddress AP_IP(AP_IP_ADDR);
-static const IPAddress AP_GATEWAY(AP_GATEWAY_ADDR);
-static const IPAddress AP_SUBNET(AP_SUBNET_MASK);
+// -------------------- GLOBALS --------------------
 
 WebServer server(HTTP_PORT);
-Preferences prefs;
+Preferences preferences;
+Servo servos[SERVO_COUNT];
 
-static bool emergencyStopped = false;
-static bool servoVerified[SERVO_COUNT] = {false, false, false, false};
-static uint32_t lastTestedMs[SERVO_COUNT] = {0, 0, 0, 0};
-static float commandedAngles[SERVO_COUNT] = {90.0f, 90.0f, 90.0f, 90.0f};
-static float targetAngles[SERVO_COUNT]    = {90.0f, 90.0f, 90.0f, 90.0f};
-static int activeSpeedPercent = DEFAULT_SPEED_PCT;
-static String lastCommand = "none";
+int currentAngle[SERVO_COUNT] = {90, 90, 90, 90};
+int targetAngle[SERVO_COUNT]  = {90, 90, 90, 90};
 
-// Non-blocking sequential self-test state machine
-static bool selfTestActive = false;
-static bool selfTestCompleted = false;
-static String selfTestState = "idle";
-static int selfTestServoIdx = 0;
-static int selfTestPhase = 0; // 0: home, 1: +delta, 2: -delta, 3: return home
-static int selfTestDelta = DEFAULT_SELF_TEST_DELTA;
-static int selfTestDwellMs = DEFAULT_SELF_TEST_DWELL_MS;
-static uint32_t selfTestPhaseStartedMs = 0;
-static uint32_t lastMotionStepMs = 0;
+bool servoAttached[SERVO_COUNT] = {false, false, false, false};
+bool emergencyStopped = false;
+bool motionActive = false;
 
-#if ENABLE_SERVO_OUTPUT
-static Servo servos[SERVO_COUNT];
-#endif
+// Non-blocking, one-servo-at-a-time startup self-test.
+// This tracks commanded positions only; SG90 servos provide no position feedback.
+bool selfTestActive = false;
+bool selfTestCompleted = false;
+int selfTestServoIndex = 0;
+int selfTestPhase = 0;
+int selfTestDelta = DEFAULT_SELF_TEST_DELTA;
+int selfTestDwellMs = DEFAULT_SELF_TEST_DWELL_MS;
+unsigned long selfTestPhaseStarted = 0;
+String selfTestState = "idle";
 
-bool isChannelConfigured(int idx) {
-  return idx >= 0 && idx < SERVO_COUNT && JOINT_CONFIGS[idx].gpioPin >= 0;
-}
+unsigned long lastMotionUpdate = 0;
+unsigned long lastCommandTime = 0;
+int motionStep = 2; // degrees per 20 ms tick; speed commands adjust this.
 
-bool isOutputEnabled() {
-#if ENABLE_SERVO_OUTPUT
-  return true;
-#else
-  return false;
-#endif
-}
+String lastCommand = "none";
+String lastError = "";
 
-// SG90 3-wire servos do not provide physical connection/position feedback.
-bool isHardwareConnected() {
-  return false;
-}
+// -------------------- HELPERS --------------------
 
-bool isServoAttached(int idx) {
-#if ENABLE_SERVO_OUTPUT
-  return idx >= 0 && idx < SERVO_COUNT && servos[idx].attached();
-#else
-  (void)idx;
-  return false;
-#endif
-}
-
-bool isMotionActive() {
+int jointIndex(const String& id) {
   for (int i = 0; i < SERVO_COUNT; i++) {
-    if (fabsf(commandedAngles[i] - targetAngles[i]) >= 0.5f) {
-      return true;
-    }
+    if (id.equalsIgnoreCase(JOINT_CONFIGS[i].motorId)) return i;
   }
-  return selfTestActive;
-}
 
-int countVerifiedServos() {
-  int count = 0;
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    if (servoVerified[i]) count++;
-  }
-  return count;
-}
+  // Backward-compatible names sent by the Flutter application.
+  if (id.equalsIgnoreCase("Base")) return 0;
+  if (id.equalsIgnoreCase("Shoulder")) return 1;
+  if (id.equalsIgnoreCase("Elbow")) return 2;
+  if (id.equalsIgnoreCase("Gripper")) return 3;
 
-float clampToJointLimits(int idx, float angle) {
-  if (angle < JOINT_CONFIGS[idx].minAngle) return JOINT_CONFIGS[idx].minAngle;
-  if (angle > JOINT_CONFIGS[idx].maxAngle) return JOINT_CONFIGS[idx].maxAngle;
-  return angle;
-}
-
-float applyDirection(int idx, float angle) {
-  if (!JOINT_CONFIGS[idx].inverted) return angle;
-  return JOINT_CONFIGS[idx].minAngle +
-         (JOINT_CONFIGS[idx].maxAngle - angle);
-}
-
-bool ensureServoAttached(int idx) {
-#if ENABLE_SERVO_OUTPUT
-  if (!isChannelConfigured(idx)) return false;
-  if (servos[idx].attached()) return true;
-  servos[idx].setPeriodHertz(SERVO_PWM_FREQ_HZ);
-  const int ch = servos[idx].attach(
-    JOINT_CONFIGS[idx].gpioPin,
-    SERVO_MIN_PULSE_US,
-    SERVO_MAX_PULSE_US
-  );
-  const bool ok = (ch >= 0 && servos[idx].attached());
-  Serial.printf(
-    "[SERVO] Attach %s (GPIO %d) -> %s\n",
-    JOINT_CONFIGS[idx].motorId,
-    JOINT_CONFIGS[idx].gpioPin,
-    ok ? "ATTACHED" : "FAILED"
-  );
-  return ok;
-#else
-  (void)idx;
-  return false;
-#endif
-}
-
-void writeServoPwm(int idx, float logicalAngle) {
-  const float clamped = clampToJointLimits(idx, logicalAngle);
-  commandedAngles[idx] = clamped;
-#if ENABLE_SERVO_OUTPUT
-  if (!ensureServoAttached(idx)) return;
-  const float phys = applyDirection(idx, clamped);
-  servos[idx].write(static_cast<int>(roundf(phys)));
-#endif
-}
-
-void detachAllServos() {
-#if ENABLE_SERVO_OUTPUT
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    if (servos[i].attached()) {
-      servos[i].detach();
-    }
-  }
-#endif
-}
-
-void loadVerificationState() {
-  prefs.begin("micro_robot", true);
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    String verKey = String("ver_") + JOINT_CONFIGS[i].motorId;
-    String tsKey = String("ts_") + JOINT_CONFIGS[i].motorId;
-    servoVerified[i] = prefs.getBool(verKey.c_str(), false);
-    lastTestedMs[i] = prefs.getULong(tsKey.c_str(), 0);
-  }
-  prefs.end();
-}
-
-void saveChannelVerification(int idx, bool verified) {
-  if (idx < 0 || idx >= SERVO_COUNT) return;
-  servoVerified[idx] = verified;
-  if (!verified) lastTestedMs[idx] = 0;
-  prefs.begin("micro_robot", false);
-  String verKey = String("ver_") + JOINT_CONFIGS[idx].motorId;
-  String tsKey = String("ts_") + JOINT_CONFIGS[idx].motorId;
-  prefs.putBool(verKey.c_str(), servoVerified[idx]);
-  prefs.putULong(tsKey.c_str(), lastTestedMs[idx]);
-  prefs.end();
-}
-
-void clearAllVerifications() {
-  prefs.begin("micro_robot", false);
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    servoVerified[i] = false;
-    lastTestedMs[i] = 0;
-    String verKey = String("ver_") + JOINT_CONFIGS[i].motorId;
-    String tsKey = String("ts_") + JOINT_CONFIGS[i].motorId;
-    prefs.putBool(verKey.c_str(), false);
-    prefs.putULong(tsKey.c_str(), 0);
-  }
-  prefs.end();
-}
-
-void sendJsonResponse(int statusCode, JsonDocument& doc) {
-  String out;
-  serializeJson(doc, out);
-  server.send(statusCode, "application/json", out);
-}
-
-void sendErrorResponse(
-  int statusCode,
-  const char* errorCode,
-  const char* message,
-  bool accepted = false
-) {
-  StaticJsonDocument<512> doc;
-  doc["ok"] = false;
-  doc["accepted"] = accepted;
-  doc["executed"] = false;
-  doc["dry_run"] = !isOutputEnabled();
-  doc["error"] = errorCode;
-  doc["message"] = message;
-  doc["hardware_connected"] = isHardwareConnected();
-  doc["emergency_stop"] = emergencyStopped;
-  sendJsonResponse(statusCode, doc);
-}
-
-int findJointIndex(const char* motorId, const char* jointKey) {
-  const bool hasMotor = (motorId != nullptr && strlen(motorId) > 0);
-  const bool hasKey = (jointKey != nullptr && strlen(jointKey) > 0);
-  if (!hasMotor && !hasKey) return -1;
-
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    const bool motorMatches =
-        !hasMotor || strcmp(JOINT_CONFIGS[i].motorId, motorId) == 0;
-    const bool keyMatches =
-        !hasKey || strcmp(JOINT_CONFIGS[i].jointKey, jointKey) == 0;
-    if (motorMatches && keyMatches) return i;
-  }
   return -1;
 }
 
-bool isValidSpeed(JsonVariantConst speedVar, int& outSpeed) {
-  if (speedVar.isNull()) {
-    outSpeed = DEFAULT_SPEED_PCT;
+bool readNumber(JsonVariantConst value, float& result) {
+  if (value.is<float>() || value.is<double>() || value.is<int>() || value.is<long>()) {
+    result = value.as<float>();
     return true;
   }
-  if (!speedVar.is<int>() && !speedVar.is<float>() && !speedVar.is<double>()) {
-    return false;
-  }
-  const float speedVal = speedVar.as<float>();
-  if (speedVal < static_cast<float>(MIN_SPEED_PERCENT) ||
-      speedVal > static_cast<float>(MAX_SPEED_PERCENT)) {
-    return false;
-  }
-  outSpeed = static_cast<int>(roundf(speedVal));
-  return true;
+  return false;
 }
 
-// ============================================================================
-// Non-blocking motion update loop (runs continuously in loop())
-// ============================================================================
-void updateMotion() {
-  if (emergencyStopped || !isOutputEnabled() || selfTestActive) {
-    return;
-  }
-  const uint32_t now = millis();
-  if (now - lastMotionStepMs < 20) {
-    return;
-  }
-  lastMotionStepMs = now;
-
-  // Step size scaled by speed (1.5 deg at 10% up to 6.0 deg at 100% per 20ms)
-  const float stepDeg = 1.0f + (activeSpeedPercent / 100.0f) * 5.0f;
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    const float diff = targetAngles[i] - commandedAngles[i];
-    if (fabsf(diff) < 0.25f) continue;
-
-    float next = commandedAngles[i];
-    if (fabsf(diff) <= stepDeg) {
-      next = targetAngles[i];
-    } else {
-      next += (diff > 0.0f) ? stepDeg : -stepDeg;
-    }
-    writeServoPwm(i, next);
-  }
-}
-
-// ============================================================================
-// Non-blocking sequential self-test state machine (J1 -> J2 -> J3 -> G1)
-// ============================================================================
-void issueSelfTestPhaseCommand(int idx, int phase) {
-  const float home = JOINT_CONFIGS[idx].safeStartupAngle;
-  float target = home;
-  const char* phaseLabel = "HOME";
-
-  if (phase == 0) {
-    // Detach other channels so only this channel moves during self-test.
-    for (int i = 0; i < SERVO_COUNT; i++) {
-      if (i != idx && isServoAttached(i)) {
-#if ENABLE_SERVO_OUTPUT
-        servos[i].detach();
-#endif
-      }
-    }
-    const bool attached = ensureServoAttached(idx);
-    Serial.printf(
-      "[SELF_TEST] Channel %s (%s) GPIO=%d attached=%s startAngle=%.1f\n",
-      JOINT_CONFIGS[idx].motorId,
-      JOINT_CONFIGS[idx].jointKey,
-      JOINT_CONFIGS[idx].gpioPin,
-      attached ? "true" : "false",
-      commandedAngles[idx]
-    );
-    target = home;
-    phaseLabel = "HOME";
-  } else if (phase == 1) {
-    target = clampToJointLimits(idx, home + static_cast<float>(selfTestDelta));
-    phaseLabel = "HOME+DELTA";
-  } else if (phase == 2) {
-    target = clampToJointLimits(idx, home - static_cast<float>(selfTestDelta));
-    phaseLabel = "HOME-DELTA";
-  } else {
-    target = home;
-    phaseLabel = "RETURN_HOME";
-  }
-
-  targetAngles[idx] = target;
-  writeServoPwm(idx, target);
-  selfTestPhaseStartedMs = millis();
-
-  Serial.printf(
-    "[SELF_TEST] %s (GPIO %d) phase=%s target=%.1f -> PWM command issued\n",
-    JOINT_CONFIGS[idx].motorId,
-    JOINT_CONFIGS[idx].gpioPin,
-    phaseLabel,
-    target
+int clampAngle(int index, int angle) {
+  return constrain(
+    angle,
+    static_cast<int>(JOINT_CONFIGS[index].minAngle),
+    static_cast<int>(JOINT_CONFIGS[index].maxAngle)
   );
 }
 
+bool allAtTarget() {
+  for (int i = 0; i < SERVO_COUNT; i++) {
+    if (currentAngle[i] != targetAngle[i]) return false;
+  }
+  return true;
+}
+
+void attachServo(int index) {
+  if (!ENABLE_SERVO_OUTPUT || servoAttached[index]) return;
+
+  servos[index].setPeriodHertz(SERVO_PWM_FREQ_HZ);
+  servos[index].attach(
+    JOINT_CONFIGS[index].gpioPin,
+    SERVO_MIN_PULSE_US,
+    SERVO_MAX_PULSE_US
+  );
+  servoAttached[index] = servos[index].attached();
+
+  Serial.printf(
+    "[ATTACH] %s GPIO %d: %s\n",
+    JOINT_CONFIGS[index].motorId,
+    JOINT_CONFIGS[index].gpioPin,
+    servoAttached[index] ? "attached" : "FAILED"
+  );
+
+  if (servoAttached[index]) {
+    servos[index].write(currentAngle[index]);
+  }
+}
+
+void detachAllServos() {
+  for (int i = 0; i < SERVO_COUNT; i++) {
+    if (servoAttached[i]) {
+      servos[i].detach();
+      servoAttached[i] = false;
+    }
+  }
+}
+
+void setTarget(int index, int angle) {
+  if (index < 0 || index >= SERVO_COUNT) return;
+  targetAngle[index] = clampAngle(index, angle);
+  attachServo(index);
+  motionActive = !allAtTarget();
+}
+
+void setAllTargets(const int angles[SERVO_COUNT]) {
+  for (int i = 0; i < SERVO_COUNT; i++) {
+    targetAngle[i] = clampAngle(i, angles[i]);
+    attachServo(i);
+  }
+  motionActive = !allAtTarget();
+}
+
+void updateMotion() {
+  if (!ENABLE_SERVO_OUTPUT || emergencyStopped || !motionActive) return;
+
+  unsigned long now = millis();
+  if (now - lastMotionUpdate < 20) return;
+  lastMotionUpdate = now;
+
+  bool moving = false;
+  for (int i = 0; i < SERVO_COUNT; i++) {
+    if (currentAngle[i] < targetAngle[i]) {
+      currentAngle[i] = min(currentAngle[i] + motionStep, targetAngle[i]);
+      moving = true;
+    } else if (currentAngle[i] > targetAngle[i]) {
+      currentAngle[i] = max(currentAngle[i] - motionStep, targetAngle[i]);
+      moving = true;
+    }
+
+    if (servoAttached[i]) servos[i].write(currentAngle[i]);
+  }
+
+  motionActive = moving;
+}
+
+// Advances the startup self-test without blocking HTTP handling.
+// Each servo moves: home -> home+delta -> home-delta -> home.
+// Only one servo is commanded during each test.
 void updateSelfTest() {
-  if (!selfTestActive) return;
+  if (!selfTestActive || emergencyStopped || !ENABLE_SERVO_OUTPUT) return;
 
-  if (emergencyStopped) {
-    selfTestActive = false;
-    selfTestCompleted = false;
-    selfTestState = "stopped";
-    detachAllServos();
-    Serial.println("[SELF_TEST] Aborted due to Emergency Stop.");
-    return;
+  const unsigned long now = millis();
+  const int home = static_cast<int>(JOINT_CONFIGS[selfTestServoIndex].safeStartupAngle);
+  const int plusAngle = clampAngle(selfTestServoIndex, home + selfTestDelta);
+  const int minusAngle = clampAngle(selfTestServoIndex, home - selfTestDelta);
+
+  switch (selfTestPhase) {
+    case 0: // Wait for initial home command
+      if (allAtTarget()) {
+        selfTestPhase = 1;
+        selfTestPhaseStarted = now;
+      }
+      break;
+
+    case 1: // Hold at home, then move positive
+      if (now - selfTestPhaseStarted >= static_cast<unsigned long>(selfTestDwellMs)) {
+        setTarget(selfTestServoIndex, plusAngle);
+        selfTestPhase = 2;
+      }
+      break;
+
+    case 2: // Wait for positive movement command to complete
+      if (allAtTarget()) {
+        selfTestPhase = 3;
+        selfTestPhaseStarted = now;
+      }
+      break;
+
+    case 3: // Hold positive, then move negative
+      if (now - selfTestPhaseStarted >= static_cast<unsigned long>(selfTestDwellMs)) {
+        setTarget(selfTestServoIndex, minusAngle);
+        selfTestPhase = 4;
+      }
+      break;
+
+    case 4: // Wait for negative movement command to complete
+      if (allAtTarget()) {
+        selfTestPhase = 5;
+        selfTestPhaseStarted = now;
+      }
+      break;
+
+    case 5: // Hold negative, then return home
+      if (now - selfTestPhaseStarted >= static_cast<unsigned long>(selfTestDwellMs)) {
+        setTarget(selfTestServoIndex, home);
+        selfTestPhase = 6;
+      }
+      break;
+
+    case 6: // Wait for return-home command to complete
+      if (allAtTarget()) {
+        selfTestPhase = 7;
+        selfTestPhaseStarted = now;
+      }
+      break;
+
+    case 7: // Hold at home, then continue to next servo
+      if (now - selfTestPhaseStarted >= static_cast<unsigned long>(selfTestDwellMs)) {
+        selfTestServoIndex++;
+        if (selfTestServoIndex >= SERVO_COUNT) {
+          selfTestActive = false;
+          selfTestCompleted = true;
+          selfTestState = "completed";
+          lastCommand = "self_test_completed";
+          Serial.println("[SELF_TEST] Completed all 4 servo sequences.");
+        } else {
+          selfTestState = String("testing_") + JOINT_CONFIGS[selfTestServoIndex].motorId;
+          setTarget(
+            selfTestServoIndex,
+            static_cast<int>(JOINT_CONFIGS[selfTestServoIndex].safeStartupAngle)
+          );
+          selfTestPhase = 0;
+        }
+      }
+      break;
   }
-
-  const uint32_t now = millis();
-  if (now - selfTestPhaseStartedMs < static_cast<uint32_t>(selfTestDwellMs)) {
-    return;
-  }
-
-  selfTestPhase++;
-  if (selfTestPhase <= 3) {
-    issueSelfTestPhaseCommand(selfTestServoIdx, selfTestPhase);
-    return;
-  }
-
-  // Current servo finished its 4-step sequence; advance to next servo
-  lastTestedMs[selfTestServoIdx] = now;
-  selfTestServoIdx++;
-  selfTestPhase = 0;
-
-  if (selfTestServoIdx >= SERVO_COUNT) {
-    selfTestActive = false;
-    selfTestCompleted = true;
-    selfTestState = "completed";
-    Serial.println("[SELF_TEST] All 4 channel command sequences completed.");
-    return;
-  }
-
-  issueSelfTestPhaseCommand(selfTestServoIdx, selfTestPhase);
 }
 
-int computeSelfTestProgress() {
-  if (selfTestCompleted) return 100;
-  if (!selfTestActive) return 0;
-  const int totalSteps = SERVO_COUNT * 4;
-  const int doneSteps = selfTestServoIdx * 4 + selfTestPhase;
-  return (doneSteps * 100) / totalSteps;
+void stopSelfTest(const String& reason) {
+  selfTestActive = false;
+  motionActive = false;
+  for (int i = 0; i < SERVO_COUNT; i++) {
+    targetAngle[i] = currentAngle[i];
+  }
+  selfTestState = reason;
 }
 
-// ============================================================================
-// HTTP Handlers
-// ============================================================================
+void sendJson(int statusCode, JsonDocument& doc) {
+  String output;
+  serializeJson(doc, output);
+  server.send(statusCode, "application/json", output);
+}
+
+void sendResult(int statusCode, bool ok, const String& message,
+                bool accepted, bool executed) {
+  StaticJsonDocument<384> doc;
+  doc["ok"] = ok;
+  doc["message"] = message;
+  doc["accepted"] = accepted;
+  doc["executed"] = executed;
+  doc["dry_run"] = !ENABLE_SERVO_OUTPUT;
+  doc["hardware_connected"] = false; // No physical feedback sensor is installed.
+  doc["emergency_stop"] = emergencyStopped;
+  sendJson(statusCode, doc);
+}
+
+bool readBody(JsonDocument& doc) {
+  if (!server.hasArg("plain")) {
+    lastError = "Missing JSON request body";
+    return false;
+  }
+
+  DeserializationError error = deserializeJson(doc, server.arg("plain"));
+  if (error) {
+    lastError = String("Invalid JSON: ") + error.c_str();
+    return false;
+  }
+  return true;
+}
+
+bool readInteger(JsonVariantConst value, int& result) {
+  if (value.is<int>()) {
+    result = value.as<int>();
+    return true;
+  }
+  if (value.is<long>()) {
+    result = static_cast<int>(value.as<long>());
+    return true;
+  }
+  return false;
+}
+
+// -------------------- API HANDLERS --------------------
+
 void handleRoot() {
   server.send(
     200,
     "text/plain",
-    isOutputEnabled()
-      ? "Micro Robot ESP32 HTTP Server Online (Servo Output Enabled)"
-      : "Micro Robot ESP32 HTTP Server Online (Servo Output Disabled)"
+    "Micro Robot ESP32 is online. Use GET /status and POST /control."
   );
 }
 
@@ -385,483 +317,380 @@ void handleStatus() {
   doc["online"] = true;
   doc["device"] = "Micro Robot";
   doc["robot"] = "3DOF + Gripper";
-  doc["status"] = "online";
-  doc["wifi"] = "connected";
+  doc["ip"] = WiFi.softAPIP().toString();
   doc["ssid"] = AP_SSID;
-  doc["ip"] = "192.168.4.1";
-  doc["mode"] = "manual";
   doc["servo_count"] = SERVO_COUNT;
-  doc["verified_servo_count"] = countVerifiedServos();
-  doc["hardware_connected"] = isHardwareConnected();
-  doc["servo_output_enabled"] = isOutputEnabled();
-  doc["output_enabled"] = isOutputEnabled();
+  doc["hardware_connected"] = false;
+  doc["servo_output_enabled"] = ENABLE_SERVO_OUTPUT;
   doc["emergency_stop"] = emergencyStopped;
-  doc["motion_active"] = isMotionActive();
+  doc["motion_active"] = motionActive;
   doc["self_test_active"] = selfTestActive;
   doc["self_test_completed"] = selfTestCompleted;
   doc["self_test_state"] = selfTestState;
   doc["self_test_current_servo"] =
-      selfTestActive && selfTestServoIdx < SERVO_COUNT
-          ? JOINT_CONFIGS[selfTestServoIdx].motorId
-          : "";
-  doc["self_test_progress"] = computeSelfTestProgress();
+      selfTestActive ? JOINT_CONFIGS[selfTestServoIndex].motorId : "";
+  doc["self_test_progress"] = selfTestCompleted
+      ? SERVO_COUNT
+      : (selfTestActive ? selfTestServoIndex : 0);
   doc["last_command"] = lastCommand;
 
-  JsonArray anglesArr = doc.createNestedArray("angles");
-  JsonArray targetsArr = doc.createNestedArray("targets");
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    anglesArr.add(static_cast<int>(roundf(commandedAngles[i])));
-    targetsArr.add(static_cast<int>(roundf(targetAngles[i])));
-  }
-
+  JsonArray angles = doc.createNestedArray("angles");
+  JsonArray targets = doc.createNestedArray("targets");
   JsonArray channels = doc.createNestedArray("servo_channels");
+
   for (int i = 0; i < SERVO_COUNT; i++) {
-    JsonObject ch = channels.createNestedObject();
-    ch["id"] = JOINT_CONFIGS[i].motorId;
-    ch["name"] = JOINT_CONFIGS[i].jointKey;
-    ch["model"] = JOINT_CONFIGS[i].servoType;
-    ch["gpio"] = JOINT_CONFIGS[i].gpioPin;
-    ch["min_angle"] = static_cast<int>(JOINT_CONFIGS[i].minAngle);
-    ch["max_angle"] = static_cast<int>(JOINT_CONFIGS[i].maxAngle);
-    ch["current_angle"] = static_cast<int>(roundf(commandedAngles[i]));
-    ch["target_angle"] = static_cast<int>(roundf(targetAngles[i]));
-    ch["attached"] = isServoAttached(i);
-    ch["configured"] = isChannelConfigured(i);
-    ch["output_enabled"] = isOutputEnabled();
-    ch["verified"] = servoVerified[i];
+    angles.add(currentAngle[i]);
+    targets.add(targetAngle[i]);
+
+    JsonObject channel = channels.createNestedObject();
+    channel["id"] = JOINT_CONFIGS[i].motorId;
+    channel["gpio"] = JOINT_CONFIGS[i].gpioPin;
+    channel["min_angle"] = static_cast<int>(JOINT_CONFIGS[i].minAngle);
+    channel["max_angle"] = static_cast<int>(JOINT_CONFIGS[i].maxAngle);
+    channel["current_angle"] = currentAngle[i];
+    channel["target_angle"] = targetAngle[i];
+    channel["attached"] = servoAttached[i];
+    channel["verified"] = false; // SG90 has no feedback signal.
   }
 
-  sendJsonResponse(200, doc);
-}
-
-void handleSelfTestCommand(JsonObjectConst root) {
-  if (emergencyStopped) {
-    sendErrorResponse(
-      423,
-      "emergency_stop_active",
-      "Self-test rejected: Emergency Stop is active."
-    );
-    return;
-  }
-
-  if (!isOutputEnabled()) {
-    sendErrorResponse(
-      409,
-      "servo_output_disabled",
-      "Self-test rejected: Servo output is disabled."
-    );
-    return;
-  }
-
-  if (selfTestActive) {
-    sendErrorResponse(
-      409,
-      "self_test_already_running",
-      "Self-test is already running."
-    );
-    return;
-  }
-
-  int delta = root["delta"] | DEFAULT_SELF_TEST_DELTA;
-  int dwellMs = root["dwell_ms"] | DEFAULT_SELF_TEST_DWELL_MS;
-  if (delta < 1 || delta > 20) delta = DEFAULT_SELF_TEST_DELTA;
-  if (dwellMs < 100 || dwellMs > 1500) dwellMs = DEFAULT_SELF_TEST_DWELL_MS;
-
-  selfTestDelta = delta;
-  selfTestDwellMs = dwellMs;
-  selfTestServoIdx = 0;
-  selfTestPhase = 0;
-  selfTestCompleted = false;
-  selfTestActive = true;
-  selfTestState = "running";
-  lastCommand = "self_test";
-
-  Serial.printf(
-    "[SELF_TEST] Started (delta=%d deg, dwell_ms=%d)\n",
-    selfTestDelta,
-    selfTestDwellMs
-  );
-  issueSelfTestPhaseCommand(0, 0);
-
-  StaticJsonDocument<384> doc;
-  doc["ok"] = true;
-  doc["accepted"] = true;
-  doc["executed"] = true;
-  doc["dry_run"] = false;
-  doc["type"] = "self_test";
-  doc["self_test_active"] = true;
-  doc["self_test_completed"] = false;
-  doc["message"] = "Sequential startup self-test started.";
-  sendJsonResponse(200, doc);
-}
-
-void handleEmergencyStopCommand() {
-  emergencyStopped = true;
-  if (selfTestActive) {
-    selfTestActive = false;
-    selfTestCompleted = false;
-    selfTestState = "stopped";
-    Serial.println("[SELF_TEST] Aborted by Emergency Stop command.");
-  }
-  for (int i = 0; i < SERVO_COUNT; i++) {
-    targetAngles[i] = commandedAngles[i];
-  }
-  detachAllServos();
-  lastCommand = "emergency_stop";
-
-  StaticJsonDocument<384> doc;
-  doc["ok"] = true;
-  doc["accepted"] = true;
-  doc["executed"] = false;
-  doc["dry_run"] = !isOutputEnabled();
-  doc["type"] = "emergency_stop";
-  doc["emergency_stop"] = true;
-  doc["hardware_connected"] = isHardwareConnected();
-  doc["message"] =
-      "Emergency Stop latched. Software E-stop is not a substitute for physical power isolation.";
-  sendJsonResponse(200, doc);
-}
-
-void handleClearEmergencyStopCommand() {
-  emergencyStopped = false;
-  lastCommand = "clear_emergency_stop";
-
-  StaticJsonDocument<384> doc;
-  doc["ok"] = true;
-  doc["accepted"] = true;
-  doc["executed"] = false;
-  doc["dry_run"] = !isOutputEnabled();
-  doc["type"] = "clear_emergency_stop";
-  doc["emergency_stop"] = false;
-  doc["hardware_connected"] = isHardwareConnected();
-  doc["message"] = "Emergency Stop cleared. No automatic joint movement performed.";
-  sendJsonResponse(200, doc);
-}
-
-void handleResetCommand() {
-  if (emergencyStopped) {
-    sendErrorResponse(
-      423,
-      "emergency_stop_active",
-      "Reset rejected while Emergency Stop is active."
-    );
-    return;
-  }
-
-  lastCommand = "reset";
-  StaticJsonDocument<256> doc;
-  doc["ok"] = true;
-  doc["accepted"] = true;
-  doc["executed"] = false;
-  doc["dry_run"] = !isOutputEnabled();
-  doc["type"] = "reset";
-  doc["hardware_connected"] = isHardwareConnected();
-  doc["message"] = "Reset acknowledged safely without automatic joint movement.";
-  sendJsonResponse(200, doc);
-}
-
-void handleServoCommand(JsonObjectConst root) {
-  if (emergencyStopped) {
-    sendErrorResponse(
-      423,
-      "emergency_stop_active",
-      "Command rejected: Emergency Stop is active."
-    );
-    return;
-  }
-  if (selfTestActive) {
-    sendErrorResponse(
-      409,
-      "self_test_active",
-      "Command rejected while startup self-test is active."
-    );
-    return;
-  }
-
-  const char* motorId = root["motor"] | "";
-  const char* servoKey = root["servo"] | "";
-  const int idx = findJointIndex(motorId, servoKey);
-  if (idx < 0) {
-    sendErrorResponse(
-      400,
-      "unknown_actuator",
-      "Unknown actuator. Allowed: J1/Base, J2/Shoulder, J3/Elbow, G1/Gripper."
-    );
-    return;
-  }
-
-  if (root["angle"].isNull() ||
-      (!root["angle"].is<int>() && !root["angle"].is<float>() &&
-       !root["angle"].is<double>())) {
-    sendErrorResponse(400, "invalid_angle", "Missing or non-numeric 'angle'.");
-    return;
-  }
-
-  const float rawAngle = root["angle"].as<float>();
-  if (rawAngle < 0.0f || rawAngle > 180.0f) {
-    sendErrorResponse(400, "angle_out_of_limits", "Angle must be within 0-180.");
-    return;
-  }
-
-  int speed = DEFAULT_SPEED_PCT;
-  if (!isValidSpeed(root["speed"], speed)) {
-    sendErrorResponse(400, "invalid_speed", "Speed must be between 10 and 100.");
-    return;
-  }
-  activeSpeedPercent = speed;
-
-  if (!isOutputEnabled()) {
-    sendErrorResponse(
-      409,
-      "servo_output_disabled",
-      "Servo output is disabled.",
-      true
-    );
-    return;
-  }
-
-  const float safeAngle = clampToJointLimits(idx, rawAngle);
-  targetAngles[idx] = safeAngle;
-  writeServoPwm(idx, safeAngle);
-  lastCommand = String("servo:") + JOINT_CONFIGS[idx].motorId;
-
-  StaticJsonDocument<384> doc;
-  doc["ok"] = true;
-  doc["accepted"] = true;
-  doc["executed"] = true;
-  doc["dry_run"] = false;
-  doc["type"] = "servo";
-  doc["motor"] = JOINT_CONFIGS[idx].motorId;
-  doc["servo"] = JOINT_CONFIGS[idx].jointKey;
-  doc["commanded_angle"] = safeAngle;
-  doc["speed"] = speed;
-  doc["hardware_connected"] = isHardwareConnected();
-  sendJsonResponse(200, doc);
-}
-
-void handleJoystickCommand(JsonObjectConst root) {
-  if (emergencyStopped) {
-    sendErrorResponse(
-      423,
-      "emergency_stop_active",
-      "Command rejected: Emergency Stop is active."
-    );
-    return;
-  }
-  if (selfTestActive) {
-    sendErrorResponse(
-      409,
-      "self_test_active",
-      "Command rejected while startup self-test is active."
-    );
-    return;
-  }
-
-  JsonVariantConst xVar = root["x"].isNull() ? root["base"] : root["x"];
-  JsonVariantConst yVar = root["y"].isNull() ? root["shoulder"] : root["y"];
-
-  if (xVar.isNull() || yVar.isNull() ||
-      (!xVar.is<int>() && !xVar.is<float>() && !xVar.is<double>()) ||
-      (!yVar.is<int>() && !yVar.is<float>() && !yVar.is<double>())) {
-    sendErrorResponse(
-      400,
-      "invalid_joystick_payload",
-      "Joystick command requires numeric 'x'/'base' and 'y'/'shoulder'."
-    );
-    return;
-  }
-
-  const float x = xVar.as<float>();
-  const float y = yVar.as<float>();
-  if (x < -1.0f || x > 1.0f || y < -1.0f || y > 1.0f) {
-    sendErrorResponse(
-      400,
-      "invalid_joystick_range",
-      "Joystick axes must be normalized in [-1.0, 1.0]."
-    );
-    return;
-  }
-
-  int speed = DEFAULT_SPEED_PCT;
-  if (!isValidSpeed(root["speed"], speed)) {
-    sendErrorResponse(400, "invalid_speed", "Speed must be between 10 and 100.");
-    return;
-  }
-  activeSpeedPercent = speed;
-
-  if (!isOutputEnabled()) {
-    sendErrorResponse(
-      409,
-      "servo_output_disabled",
-      "Servo output is disabled.",
-      true
-    );
-    return;
-  }
-
-  const float baseHalf =
-      (JOINT_CONFIGS[0].maxAngle - JOINT_CONFIGS[0].minAngle) / 2.0f;
-  const float shoulderHalf =
-      (JOINT_CONFIGS[1].maxAngle - JOINT_CONFIGS[1].minAngle) / 2.0f;
-  const float baseAngle =
-      clampToJointLimits(0, JOINT_CONFIGS[0].safeStartupAngle + x * baseHalf);
-  const float shoulderAngle = clampToJointLimits(
-    1,
-    JOINT_CONFIGS[1].safeStartupAngle + y * shoulderHalf
-  );
-
-  targetAngles[0] = baseAngle;
-  targetAngles[1] = shoulderAngle;
-  writeServoPwm(0, baseAngle);
-  writeServoPwm(1, shoulderAngle);
-  lastCommand = "joystick";
-
-  StaticJsonDocument<384> doc;
-  doc["ok"] = true;
-  doc["accepted"] = true;
-  doc["executed"] = true;
-  doc["dry_run"] = false;
-  doc["type"] = "joystick";
-  doc["commanded_base"] = baseAngle;
-  doc["commanded_shoulder"] = shoulderAngle;
-  doc["speed"] = speed;
-  doc["hardware_connected"] = isHardwareConnected();
-  sendJsonResponse(200, doc);
-}
-
-void handleGripperCommand(JsonObjectConst root) {
-  if (emergencyStopped) {
-    sendErrorResponse(
-      423,
-      "emergency_stop_active",
-      "Command rejected: Emergency Stop is active."
-    );
-    return;
-  }
-  if (selfTestActive) {
-    sendErrorResponse(
-      409,
-      "self_test_active",
-      "Command rejected while startup self-test is active."
-    );
-    return;
-  }
-
-  const char* actuator = root["actuator"] | "G1";
-  if (strcmp(actuator, "G1") != 0 && strcmp(actuator, "Gripper") != 0) {
-    sendErrorResponse(
-      400,
-      "unknown_actuator",
-      "Gripper actuator must be G1 or Gripper."
-    );
-    return;
-  }
-
-  const char* action = root["action"] | "";
-  if (strcmp(action, "OPEN") != 0 &&
-      strcmp(action, "CLOSE") != 0 &&
-      strcmp(action, "STOP") != 0) {
-    sendErrorResponse(
-      400,
-      "invalid_gripper_action",
-      "Gripper action must be OPEN, CLOSE, or STOP."
-    );
-    return;
-  }
-
-  if (!isOutputEnabled()) {
-    sendErrorResponse(
-      409,
-      "servo_output_disabled",
-      "Servo output is disabled.",
-      true
-    );
-    return;
-  }
-
-  bool executed = false;
-  if (strcmp(action, "OPEN") == 0 || strcmp(action, "CLOSE") == 0) {
-    const float angle = clampToJointLimits(
-      3,
-      (strcmp(action, "OPEN") == 0) ? GRIPPER_OPEN_ANGLE : GRIPPER_CLOSE_ANGLE
-    );
-    targetAngles[3] = angle;
-    writeServoPwm(3, angle);
-    executed = true;
-  }
-  lastCommand = String("gripper:") + action;
-
-  StaticJsonDocument<384> doc;
-  doc["ok"] = true;
-  doc["accepted"] = true;
-  doc["executed"] = executed;
-  doc["dry_run"] = false;
-  doc["type"] = "gripper";
-  doc["actuator"] = "G1";
-  doc["action"] = action;
-  doc["hardware_connected"] = isHardwareConnected();
-  sendJsonResponse(200, doc);
+  doc["verified_servo_count"] = 0;
+  sendJson(200, doc);
 }
 
 void handleControl() {
-  if (!server.hasArg("plain")) {
-    sendErrorResponse(400, "invalid_json", "Empty request body.");
-    return;
-  }
-
-  const String body = server.arg("plain");
   StaticJsonDocument<512> doc;
-  const DeserializationError err = deserializeJson(doc, body);
-  if (err || !doc.is<JsonObject>()) {
-    sendErrorResponse(400, "invalid_json", "Malformed JSON payload.");
+  if (!readBody(doc)) {
+    sendResult(400, false, lastError, false, false);
     return;
   }
 
-  JsonObjectConst root = doc.as<JsonObjectConst>();
-  const char* type = root["type"] | "";
+  String type = doc["type"] | "";
+  type.toLowerCase();
 
-  if (strcmp(type, "emergency_stop") == 0) {
-    handleEmergencyStopCommand();
-  } else if (strcmp(type, "clear_emergency_stop") == 0) {
-    handleClearEmergencyStopCommand();
-  } else if (strcmp(type, "self_test") == 0) {
-    handleSelfTestCommand(root);
-  } else if (strcmp(type, "reset") == 0) {
-    handleResetCommand();
-  } else if (strcmp(type, "servo") == 0) {
-    handleServoCommand(root);
-  } else if (strcmp(type, "joystick") == 0) {
-    handleJoystickCommand(root);
-  } else if (strcmp(type, "gripper") == 0) {
-    handleGripperCommand(root);
-  } else {
-    sendErrorResponse(400, "unknown_type", "Unsupported command type.");
+  if (type == "emergency_stop" || type == "estop") {
+    emergencyStopped = true;
+    preferences.putBool("estop", true);
+    stopSelfTest("aborted_emergency_stop");
+    motionActive = false;
+    for (int i = 0; i < SERVO_COUNT; i++) {
+      targetAngle[i] = currentAngle[i];
+    }
+    detachAllServos();
+    lastCommand = "emergency_stop";
+    sendResult(200, true, "Emergency stop activated", true, true);
+    return;
   }
+
+  if (type == "reset" || type == "resume") {
+    if (emergencyStopped) {
+      sendResult(
+        409,
+        false,
+        "Emergency stop is active. Clear it using the app's explicit resume action.",
+        false,
+        false
+      );
+      return;
+    }
+    lastCommand = "reset";
+    sendResult(200, true, "Controls are ready", true, true);
+    return;
+  }
+
+  if (type == "self_test_stop") {
+    stopSelfTest("stopped");
+    lastCommand = "self_test_stop";
+    sendResult(200, true, "Startup self-test stopped", true, false);
+    return;
+  }
+
+  if (emergencyStopped) {
+    sendResult(423, false, "Motion locked by Emergency Stop", false, false);
+    return;
+  }
+
+  if (type == "self_test") {
+    if (selfTestActive) {
+      sendResult(409, false, "Startup self-test is already running.", false, false);
+      return;
+    }
+
+    int requestedDelta = doc["delta"] | DEFAULT_SELF_TEST_DELTA;
+    int requestedDwell = doc["dwell_ms"] | DEFAULT_SELF_TEST_DWELL_MS;
+
+    if (requestedDelta < 2 || requestedDelta > 5) {
+      sendResult(400, false, "Self-test delta must be between 2 and 5 degrees.", false, false);
+      return;
+    }
+    if (requestedDwell < 150 || requestedDwell > 1000) {
+      sendResult(400, false, "Self-test dwell_ms must be between 150 and 1000.", false, false);
+      return;
+    }
+
+    selfTestDelta = requestedDelta;
+    selfTestDwellMs = requestedDwell;
+    selfTestServoIndex = 0;
+    selfTestPhase = 0;
+    selfTestCompleted = false;
+    selfTestActive = true;
+    selfTestState = String("testing_") + JOINT_CONFIGS[0].motorId;
+    lastCommand = "self_test";
+    setTarget(0, static_cast<int>(JOINT_CONFIGS[0].safeStartupAngle));
+
+    sendResult(
+      200,
+      true,
+      "Startup self-test started. Servos will be commanded sequentially.",
+      true,
+      ENABLE_SERVO_OUTPUT
+    );
+    return;
+  }
+
+  if (selfTestActive) {
+    sendResult(
+      409,
+      false,
+      "Startup self-test is running. Wait or stop it first.",
+      false,
+      false
+    );
+    return;
+  }
+
+  if (type == "servo") {
+    String actuator = doc["motor"] | "";
+    if (actuator.isEmpty()) actuator = doc["actuator"] | "";
+    if (actuator.isEmpty()) actuator = doc["servo"] | "";
+
+    int index = jointIndex(actuator);
+    int angle;
+
+    if (index < 0) {
+      sendResult(
+        400,
+        false,
+        "Unknown servo. Send motor J1/J2/J3/G1 or servo Base/Shoulder/Elbow/Gripper.",
+        false,
+        false
+      );
+      return;
+    }
+
+    if (!readInteger(doc["angle"], angle) || angle < 0 || angle > 180) {
+      sendResult(400, false, "Angle must be an integer from 0 to 180.", false, false);
+      return;
+    }
+
+    int speed = doc["speed"] | 50;
+    if (speed < 1 || speed > 100) {
+      sendResult(400, false, "Speed must be between 1 and 100.", false, false);
+      return;
+    }
+
+    motionStep = map(speed, 1, 100, 1, 5);
+    setTarget(index, angle);
+    lastCommand = String("servo:") + JOINT_CONFIGS[index].motorId;
+    lastCommandTime = millis();
+
+    Serial.printf(
+      "[SERVO] %s GPIO %d current=%d target=%d attached=%s\n",
+      JOINT_CONFIGS[index].motorId,
+      JOINT_CONFIGS[index].gpioPin,
+      currentAngle[index],
+      targetAngle[index],
+      servoAttached[index] ? "yes" : "no"
+    );
+
+    sendResult(200, true, "Servo target accepted", true, ENABLE_SERVO_OUTPUT);
+    return;
+  }
+
+  if (type == "gripper") {
+    String actuator = doc["actuator"] | "G1";
+    int index = jointIndex(actuator);
+    if (index != 3) {
+      sendResult(400, false, "Gripper actuator must be G1.", false, false);
+      return;
+    }
+
+    String action = doc["action"] | "";
+    action.toLowerCase();
+
+    if (action == "stop") {
+      targetAngle[3] = currentAngle[3];
+      motionActive = !allAtTarget();
+      lastCommand = "gripper:stop";
+      sendResult(200, true, "Gripper stop target accepted", true, false);
+      return;
+    }
+
+    bool open = doc["open"] | false;
+    if (action == "open") {
+      open = true;
+    } else if (action == "close") {
+      open = false;
+    } else if (action != "") {
+      sendResult(400, false, "Gripper action must be open, close, or stop.", false, false);
+      return;
+    }
+
+    int angle = open ? 110 : 75;
+    setTarget(3, angle);
+    lastCommand = open ? "gripper:open" : "gripper:close";
+    lastCommandTime = millis();
+    sendResult(
+      200,
+      true,
+      open ? "Gripper open target accepted" : "Gripper close target accepted",
+      true,
+      ENABLE_SERVO_OUTPUT
+    );
+    return;
+  }
+
+  if (type == "joystick") {
+    float rawX = 0.0f;
+    float rawY = 0.0f;
+
+    if (!readNumber(doc["x"], rawX) || !readNumber(doc["y"], rawY)) {
+      sendResult(400, false, "Joystick x and y must be numeric.", false, false);
+      return;
+    }
+
+    if (fabs(rawX) <= 1.0f && fabs(rawY) <= 1.0f) {
+      rawX *= 100.0f;
+      rawY *= 100.0f;
+    }
+
+    if (rawX < -100.0f || rawX > 100.0f ||
+        rawY < -100.0f || rawY > 100.0f) {
+      sendResult(
+        400,
+        false,
+        "Joystick x/y must be normalized (-1..1) or percentages (-100..100).",
+        false,
+        false
+      );
+      return;
+    }
+
+    int x = static_cast<int>(lroundf(rawX));
+    int y = static_cast<int>(lroundf(rawY));
+    int speed = doc["speed"] | 50;
+
+    if (speed < 1 || speed > 100) {
+      sendResult(400, false, "Speed must be between 1 and 100.", false, false);
+      return;
+    }
+
+    motionStep = map(speed, 1, 100, 1, 5);
+
+    int base = static_cast<int>(JOINT_CONFIGS[0].safeStartupAngle) + map(x, -100, 100, -55, 55);
+    int shoulder = static_cast<int>(JOINT_CONFIGS[1].safeStartupAngle) + map(y, -100, 100, 40, -40);
+
+    setTarget(0, base);
+    setTarget(1, shoulder);
+    lastCommand = "joystick";
+    lastCommandTime = millis();
+
+    Serial.printf(
+      "[JOYSTICK] x=%d y=%d -> J1=%d J2=%d\n",
+      x,
+      y,
+      targetAngle[0],
+      targetAngle[1]
+    );
+
+    sendResult(200, true, "Joystick targets accepted", true, ENABLE_SERVO_OUTPUT);
+    return;
+  }
+
+  if (type == "preset") {
+    JsonArrayConst angles = doc["angles"].as<JsonArrayConst>();
+    if (angles.isNull() || angles.size() != SERVO_COUNT) {
+      sendResult(400, false, "Preset requires exactly four angles: [J1,J2,J3,G1].", false, false);
+      return;
+    }
+
+    int parsed[SERVO_COUNT];
+    for (int i = 0; i < SERVO_COUNT; i++) {
+      if (!readInteger(angles[i], parsed[i]) || parsed[i] < 0 || parsed[i] > 180) {
+        sendResult(400, false, "Every preset angle must be an integer from 0 to 180.", false, false);
+        return;
+      }
+    }
+
+    int speed = doc["speed"] | 50;
+    if (speed < 1 || speed > 100) {
+      sendResult(400, false, "Speed must be between 1 and 100.", false, false);
+      return;
+    }
+
+    motionStep = map(speed, 1, 100, 1, 5);
+    setAllTargets(parsed);
+    lastCommand = "preset";
+    lastCommandTime = millis();
+    sendResult(200, true, "Preset targets accepted", true, ENABLE_SERVO_OUTPUT);
+    return;
+  }
+
+  if (type == "home") {
+    int home[SERVO_COUNT];
+    for (int i = 0; i < SERVO_COUNT; i++) {
+      home[i] = static_cast<int>(JOINT_CONFIGS[i].safeStartupAngle);
+    }
+    setAllTargets(home);
+    lastCommand = "home";
+    sendResult(200, true, "Home targets accepted", true, ENABLE_SERVO_OUTPUT);
+    return;
+  }
+
+  sendResult(400, false, "Unknown command type.", false, false);
 }
+
+// -------------------- SETUP / LOOP --------------------
 
 void setup() {
   Serial.begin(115200);
-  delay(100);
+  delay(500);
 
-  loadVerificationState();
+  preferences.begin("micro-robot", false);
+  emergencyStopped = preferences.getBool("estop", false);
+
+  for (int i = 0; i < SERVO_COUNT; i++) {
+    currentAngle[i] = static_cast<int>(JOINT_CONFIGS[i].safeStartupAngle);
+    targetAngle[i] = static_cast<int>(JOINT_CONFIGS[i].safeStartupAngle);
+  }
 
   WiFi.mode(WIFI_AP);
-  WiFi.softAPConfig(AP_IP, AP_GATEWAY, AP_SUBNET);
-  WiFi.softAP(AP_SSID, AP_PASS);
+  bool apStarted = WiFi.softAP(AP_SSID, AP_PASS);
+
+  Serial.println();
+  Serial.println("=================================");
+  Serial.println("       MICRO ROBOT ESP32");
+  Serial.println("       3DOF + GRIPPER");
+  Serial.println("=================================");
+  Serial.printf("Wi-Fi AP: %s\n", AP_SSID);
+  Serial.printf("AP started: %s\n", apStarted ? "YES" : "NO");
+  Serial.printf("IP address: %s\n", WiFi.softAPIP().toString().c_str());
+  Serial.printf("Servo output enabled: %s\n", ENABLE_SERVO_OUTPUT ? "TRUE" : "FALSE");
+  Serial.printf("Emergency stop persisted: %s\n", emergencyStopped ? "YES" : "NO");
 
   server.on("/", HTTP_GET, handleRoot);
   server.on("/status", HTTP_GET, handleStatus);
   server.on("/control", HTTP_POST, handleControl);
+  server.onNotFound([]() {
+    server.send(404, "application/json", "{\"ok\":false,\"message\":\"Not found\"}");
+  });
 
   server.begin();
-  Serial.printf(
-    "Micro Robot ESP32 HTTP Server started (ENABLE_SERVO_OUTPUT=%s).\n",
-    isOutputEnabled() ? "true" : "false"
-  );
+  Serial.println("HTTP server started on port 80.");
 }
 
 void loop() {
   server.handleClient();
-  updateSelfTest();
   updateMotion();
+  updateSelfTest();
+  delay(1);
 }
