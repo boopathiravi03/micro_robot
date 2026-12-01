@@ -436,6 +436,20 @@ class _JoystickScreenState extends State<JoystickScreen>
     }
   }
 
+  Future<void> _handleResumeControls(
+    RobotProvider robot,
+    Esp32Service esp32,
+  ) async {
+    if (!robot.isDemoMode && esp32.connected) {
+      final result = await esp32.sendCommand({'type': 'resume'});
+      if (mounted) {
+        showCommandFeedback(context, result);
+      }
+      if (!result.success) return;
+    }
+    robot.resumeControls();
+  }
+
   @override
   Widget build(BuildContext context) {
     final robot = context.watch<RobotProvider>();
@@ -981,7 +995,10 @@ class _JoystickScreenState extends State<JoystickScreen>
                                           height: 48,
                                           child: ElevatedButton.icon(
                                             onPressed: stopped
-                                                ? robot.resumeControls
+                                                ? () => _handleResumeControls(
+                                                    robot,
+                                                    esp32,
+                                                  )
                                                 : () => _handleEmergencyStop(
                                                     robot,
                                                     esp32,

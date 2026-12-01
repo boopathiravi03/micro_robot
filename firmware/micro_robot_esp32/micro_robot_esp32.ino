@@ -181,6 +181,14 @@ void updateSelfTest() {
       if (allAtTarget()) {
         selfTestPhase = 1;
         selfTestPhaseStarted = now;
+        Serial.printf(
+          "[SELF_TEST] servo=%s GPIO=%d phase=1(hold_home) target=%d attached=%s estop=%s\n",
+          JOINT_CONFIGS[selfTestServoIndex].motorId,
+          JOINT_CONFIGS[selfTestServoIndex].gpioPin,
+          targetAngle[selfTestServoIndex],
+          servoAttached[selfTestServoIndex] ? "yes" : "no",
+          emergencyStopped ? "true" : "false"
+        );
       }
       break;
 
@@ -188,6 +196,14 @@ void updateSelfTest() {
       if (now - selfTestPhaseStarted >= static_cast<unsigned long>(selfTestDwellMs)) {
         setTarget(selfTestServoIndex, plusAngle);
         selfTestPhase = 2;
+        Serial.printf(
+          "[SELF_TEST] servo=%s GPIO=%d phase=2(move_plus) target=%d attached=%s estop=%s\n",
+          JOINT_CONFIGS[selfTestServoIndex].motorId,
+          JOINT_CONFIGS[selfTestServoIndex].gpioPin,
+          targetAngle[selfTestServoIndex],
+          servoAttached[selfTestServoIndex] ? "yes" : "no",
+          emergencyStopped ? "true" : "false"
+        );
       }
       break;
 
@@ -202,6 +218,14 @@ void updateSelfTest() {
       if (now - selfTestPhaseStarted >= static_cast<unsigned long>(selfTestDwellMs)) {
         setTarget(selfTestServoIndex, minusAngle);
         selfTestPhase = 4;
+        Serial.printf(
+          "[SELF_TEST] servo=%s GPIO=%d phase=4(move_minus) target=%d attached=%s estop=%s\n",
+          JOINT_CONFIGS[selfTestServoIndex].motorId,
+          JOINT_CONFIGS[selfTestServoIndex].gpioPin,
+          targetAngle[selfTestServoIndex],
+          servoAttached[selfTestServoIndex] ? "yes" : "no",
+          emergencyStopped ? "true" : "false"
+        );
       }
       break;
 
@@ -216,6 +240,14 @@ void updateSelfTest() {
       if (now - selfTestPhaseStarted >= static_cast<unsigned long>(selfTestDwellMs)) {
         setTarget(selfTestServoIndex, home);
         selfTestPhase = 6;
+        Serial.printf(
+          "[SELF_TEST] servo=%s GPIO=%d phase=6(return_home) target=%d attached=%s estop=%s\n",
+          JOINT_CONFIGS[selfTestServoIndex].motorId,
+          JOINT_CONFIGS[selfTestServoIndex].gpioPin,
+          targetAngle[selfTestServoIndex],
+          servoAttached[selfTestServoIndex] ? "yes" : "no",
+          emergencyStopped ? "true" : "false"
+        );
       }
       break;
 
@@ -242,6 +274,14 @@ void updateSelfTest() {
             static_cast<int>(JOINT_CONFIGS[selfTestServoIndex].safeStartupAngle)
           );
           selfTestPhase = 0;
+          Serial.printf(
+            "[SELF_TEST] servo=%s GPIO=%d phase=0(start_home) target=%d attached=%s estop=%s\n",
+            JOINT_CONFIGS[selfTestServoIndex].motorId,
+            JOINT_CONFIGS[selfTestServoIndex].gpioPin,
+            targetAngle[selfTestServoIndex],
+            servoAttached[selfTestServoIndex] ? "yes" : "no",
+            emergencyStopped ? "true" : "false"
+          );
         }
       }
       break;
@@ -367,6 +407,14 @@ void handleControl() {
   String type = doc["type"] | "";
   type.toLowerCase();
 
+  Serial.printf(
+    "[CONTROL] type=%s estop=%s self_test_active=%s self_test_phase=%d\n",
+    type.c_str(),
+    emergencyStopped ? "true" : "false",
+    selfTestActive ? "true" : "false",
+    selfTestPhase
+  );
+
   if (type == "emergency_stop" || type == "estop") {
     emergencyStopped = true;
     preferences.putBool("estop", true);
@@ -377,23 +425,21 @@ void handleControl() {
     }
     detachAllServos();
     lastCommand = "emergency_stop";
+    Serial.printf("[ESTOP] estop=true all_servos_detached=true\n");
     sendResult(200, true, "Emergency stop activated", true, true);
     return;
   }
 
   if (type == "reset" || type == "resume") {
-    if (emergencyStopped) {
-      sendResult(
-        409,
-        false,
-        "Emergency stop is active. Clear it using the app's explicit resume action.",
-        false,
-        false
-      );
-      return;
+    emergencyStopped = false;
+    preferences.putBool("estop", false);
+    motionActive = false;
+    for (int i = 0; i < SERVO_COUNT; i++) {
+      targetAngle[i] = currentAngle[i];
     }
-    lastCommand = "reset";
-    sendResult(200, true, "Controls are ready", true, true);
+    lastCommand = type;
+    Serial.printf("[RESUME] command=%s estop=false targets_preserved=true\n", type.c_str());
+    sendResult(200, true, "Emergency stop cleared. Controls are ready.", true, true);
     return;
   }
 
@@ -436,6 +482,15 @@ void handleControl() {
     selfTestState = String("testing_") + JOINT_CONFIGS[0].motorId;
     lastCommand = "self_test";
     setTarget(0, static_cast<int>(JOINT_CONFIGS[0].safeStartupAngle));
+
+    Serial.printf(
+      "[SELF_TEST] servo=%s GPIO=%d phase=0(start_home) target=%d attached=%s estop=%s\n",
+      JOINT_CONFIGS[0].motorId,
+      JOINT_CONFIGS[0].gpioPin,
+      targetAngle[0],
+      servoAttached[0] ? "yes" : "no",
+      emergencyStopped ? "true" : "false"
+    );
 
     sendResult(
       200,
@@ -539,6 +594,15 @@ void handleControl() {
     setTarget(3, angle);
     lastCommand = open ? "gripper:open" : "gripper:close";
     lastCommandTime = millis();
+    Serial.printf(
+      "[GRIPPER] %s GPIO %d current=%d target=%d attached=%s estop=%s\n",
+      JOINT_CONFIGS[3].motorId,
+      JOINT_CONFIGS[3].gpioPin,
+      currentAngle[3],
+      targetAngle[3],
+      servoAttached[3] ? "yes" : "no",
+      emergencyStopped ? "true" : "false"
+    );
     sendResult(
       200,
       true,
@@ -595,11 +659,18 @@ void handleControl() {
     lastCommandTime = millis();
 
     Serial.printf(
-      "[JOYSTICK] x=%d y=%d -> J1=%d J2=%d\n",
+      "[JOYSTICK] x=%d y=%d -> %s(GPIO %d)=%d(att=%s) %s(GPIO %d)=%d(att=%s) estop=%s\n",
       x,
       y,
+      JOINT_CONFIGS[0].motorId,
+      JOINT_CONFIGS[0].gpioPin,
       targetAngle[0],
-      targetAngle[1]
+      servoAttached[0] ? "yes" : "no",
+      JOINT_CONFIGS[1].motorId,
+      JOINT_CONFIGS[1].gpioPin,
+      targetAngle[1],
+      servoAttached[1] ? "yes" : "no",
+      emergencyStopped ? "true" : "false"
     );
 
     sendResult(200, true, "Joystick targets accepted", true, ENABLE_SERVO_OUTPUT);
@@ -631,6 +702,16 @@ void handleControl() {
     setAllTargets(parsed);
     lastCommand = "preset";
     lastCommandTime = millis();
+    for (int i = 0; i < SERVO_COUNT; i++) {
+      Serial.printf(
+        "[PRESET] %s GPIO %d target=%d attached=%s estop=%s\n",
+        JOINT_CONFIGS[i].motorId,
+        JOINT_CONFIGS[i].gpioPin,
+        targetAngle[i],
+        servoAttached[i] ? "yes" : "no",
+        emergencyStopped ? "true" : "false"
+      );
+    }
     sendResult(200, true, "Preset targets accepted", true, ENABLE_SERVO_OUTPUT);
     return;
   }
@@ -642,6 +723,16 @@ void handleControl() {
     }
     setAllTargets(home);
     lastCommand = "home";
+    for (int i = 0; i < SERVO_COUNT; i++) {
+      Serial.printf(
+        "[HOME] %s GPIO %d target=%d attached=%s estop=%s\n",
+        JOINT_CONFIGS[i].motorId,
+        JOINT_CONFIGS[i].gpioPin,
+        targetAngle[i],
+        servoAttached[i] ? "yes" : "no",
+        emergencyStopped ? "true" : "false"
+      );
+    }
     sendResult(200, true, "Home targets accepted", true, ENABLE_SERVO_OUTPUT);
     return;
   }
