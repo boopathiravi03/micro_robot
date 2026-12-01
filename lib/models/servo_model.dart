@@ -1,15 +1,22 @@
 enum RobotJoint {
-  base('J1', 'Base', 'BASE', 'MG996R'),
-  shoulder('J2', 'Shoulder', 'SHOULDER', 'MG996R'),
-  elbow('J3', 'Elbow', 'ELBOW', 'MG996R'),
-  gripper('G1', 'Gripper', 'GRIPPER', 'MG90S');
+  base('J1', 'Base', 'BASE', 'SG90', 13),
+  shoulder('J2', 'Shoulder', 'SHOULDER', 'SG90', 14),
+  elbow('J3', 'Elbow', 'ELBOW', 'SG90', 25),
+  gripper('G1', 'Gripper', 'GRIPPER', 'SG90', 26);
 
   final String motorId;
   final String key;
   final String label;
   final String servoType;
+  final int defaultGpio;
 
-  const RobotJoint(this.motorId, this.key, this.label, this.servoType);
+  const RobotJoint(
+    this.motorId,
+    this.key,
+    this.label,
+    this.servoType,
+    this.defaultGpio,
+  );
 }
 
 enum GripperIntent {
@@ -94,7 +101,7 @@ class ServoProfile {
   }
 }
 
-/// Central configuration for Smart Robotic Arm – 3DOF (3 × MG996R + 1 × MG90S).
+/// Central configuration for Smart Robotic Arm – 3DOF (4 × SG90).
 class Robot3DofConfig {
   static Map<String, ServoProfile> defaultProfiles() {
     return {

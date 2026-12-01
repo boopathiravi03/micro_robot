@@ -113,6 +113,17 @@ class PresetsScreen extends StatelessWidget {
     PresentService presentService,
     RobotPreset preset,
   ) async {
+    if (esp32.selfTestActive) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Presets locked while startup self-test is active.'),
+          ),
+        );
+      return;
+    }
+
     if (presentService.isExecuting || presentService.isRecording) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()

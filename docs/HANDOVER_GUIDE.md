@@ -34,12 +34,12 @@ Install via **Arduino IDE → Sketch → Include Library → Manage Libraries**:
 
 Edit `firmware/micro_robot_esp32/config.h` after verifying physical wiring on your ESP32-WROOM board:
 
-| Actuator | Joint | Servo Model | Config Constant | Current Value | Candidate Safe ESP32-WROOM GPIOs |
-|---|---|---|---|---|---|
-| **J1** | Base | MG996R | `PIN_J1_BASE` | `-1` (unassigned) | `13, 14, 25, 26, 27, 32, 33` |
-| **J2** | Shoulder | MG996R | `PIN_J2_SHOULDER` | `-1` (unassigned) | `13, 14, 25, 26, 27, 32, 33` |
-| **J3** | Elbow | MG996R | `PIN_J3_ELBOW` | `-1` (unassigned) | `13, 14, 25, 26, 27, 32, 33` |
-| **G1** | Gripper | MG90S | `PIN_G1_GRIPPER` | `-1` (unassigned) | `13, 14, 25, 26, 27, 32, 33` |
+| Actuator | Joint | Servo Model | Config Constant | GPIO Pin |
+|---|---|---|---|---|
+| **J1** | Base | SG90 | `PIN_J1_BASE` | `13` |
+| **J2** | Shoulder | SG90 | `PIN_J2_SHOULDER` | `14` |
+| **J3** | Elbow | SG90 | `PIN_J3_ELBOW` | `25` |
+| **G1** | Gripper | SG90 | `PIN_G1_GRIPPER` | `26` |
 
 > **Do NOT assign**:
 > - `GPIO 6–11` (internal SPI flash)
@@ -57,8 +57,8 @@ Other configurable constants in `config.h`:
 ## 4. Hardware Wiring & External Power Requirements
 
 > **CRITICAL SAFETY WARNING**:
-> - **NEVER** power `MG996R` servos from the ESP32 `3.3V` or onboard `5V / VIN` pin. `MG996R` stall currents (`~2.0–2.5 A` each) will brown out or permanently damage the ESP32.
-> - **Software Emergency Stop is NOT a substitute for physical power isolation.** Always include a physical power switch / inline fuse on the servo power rail during testing.
+> - **NEVER** power four `SG90` servos from the ESP32 `3.3V` output or assumed USB capacity. Use an external regulated **5V DC supply (≥ 2A–3A)** with **common GND** and a physical power cutoff switch.
+> - SG90 has 3 wires (Signal, VCC, GND) and provides **no physical connection feedback**. Individual servo verification requires manual observation (`servo_test` -> `servo_verify`).
 
 1. **Servo Power Rail**: Use a dedicated regulated **5V–6V DC power supply** rated for **≥ 5A–10A** continuous/peak.
 2. **Common Ground**: Connect **Servo PSU GND** and **ESP32 GND** together at a single common ground bus.

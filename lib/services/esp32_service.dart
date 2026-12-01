@@ -8,29 +8,90 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/servo_model.dart';
+
 enum Esp32ConnectionState { disconnected, connecting, connected, error }
 
+class ServoChannelStatus {
+  final String id;
+  final String name;
+  final String model;
+  final int gpio;
+  final bool configured;
+  final bool outputEnabled;
+  final bool verified;
+  final int? lastTestedMs;
+
+  const ServoChannelStatus({
+    required this.id,
+    required this.name,
+    required this.model,
+    required this.gpio,
+    required this.configured,
+    required this.outputEnabled,
+    required this.verified,
+    this.lastTestedMs,
+  });
+
+  factory ServoChannelStatus.fromJson(Map<String, dynamic> json) {
+    return ServoChannelStatus(
+      id: (json['id'] as String? ?? '').trim(),
+      name: (json['name'] as String? ?? '').trim(),
+      model: (json['model'] as String? ?? 'SG90').trim(),
+      gpio: (json['gpio'] as num?)?.toInt() ?? -1,
+      configured: json['configured'] as bool? ?? false,
+      outputEnabled: json['output_enabled'] as bool? ?? false,
+      verified: json['verified'] as bool? ?? false,
+      lastTestedMs: (json['last_tested_ms'] as num?)?.toInt(),
+    );
+  }
+}
+
 class Esp32Status {
+  final bool online;
   final String device;
+  final String robot;
   final String status;
   final String wifi;
+  final String ssid;
   final String ip;
   final String mode;
   final int servoCount;
+  final int verifiedServoCount;
   final bool hardwareConnected;
+  final bool outputEnabled;
   final bool emergencyStopped;
+  final bool motionActive;
+  final bool selfTestActive;
+  final bool selfTestCompleted;
+  final String selfTestState;
+  final String selfTestCurrentServo;
+  final int selfTestProgress;
+  final List<ServoChannelStatus> servoChannels;
   final Map<String, double> angles;
   final Map<String, double> targets;
 
   const Esp32Status({
+    this.online = true,
     required this.device,
+    this.robot = '3DOF + Gripper',
     required this.status,
     required this.wifi,
+    this.ssid = 'MicroRobot',
     required this.ip,
     required this.mode,
     required this.servoCount,
+    this.verifiedServoCount = 0,
     required this.hardwareConnected,
+    this.outputEnabled = false,
     this.emergencyStopped = false,
+    this.motionActive = false,
+    this.selfTestActive = false,
+    this.selfTestCompleted = false,
+    this.selfTestState = 'idle',
+    this.selfTestCurrentServo = '',
+    this.selfTestProgress = 0,
+    this.servoChannels = const [],
     this.angles = const {},
     this.targets = const {},
   });
@@ -46,32 +107,121 @@ class Esp32Status {
     return Map.unmodifiable(out);
   }
 
-  factory Esp32Status.fromJson(Map<String, dynamic> json) {
-    final device = json['device'];
-    final status = json['status'];
-    final wifi = json['wifi'];
-    final ip = json['ip'];
-    final mode = json['mode'];
-    final servoCount = json['servo_count'];
-    final hardwareConnected = json['hardware_connected'];
-    final emergencyStopped = json['emergency_stopped'];
+  static List<ServoChannelStatus> _parseChannels(dynamic raw) {
+    if (raw == null) return const [];
+    if (raw is! List) {
+      throw const FormatException('Invalid servo_channels array.');
+    }
+    final out = <ServoChannelStatus>[];
+    for (final item in raw) {
+      if (item is Map<String, dynamic>) {
+        out.add(ServoChannelStatus.fromJson(item));
+      } else if (item is Map) {
+        out.add(ServoChannelStatus.fromJson(Map<String, dynamic>.from(item)));
+      } else {
+        throw const FormatException('Invalid servo_channels entry.');
+      }
+    }
+    return List.unmodifiable(out);
+  }
 
-    if (device is! String ||
-        device.trim().isEmpty ||
-        status is! String ||
-        status.trim().isEmpty) {
-      throw const FormatException('Missing required ESP32 device or status.');
+  factory Esp32Status.fromJson(Map<String, dynamic> json) {
+    final rawDevice = json['device'];
+    final device = rawDevice is String && rawDevice.trim().isNotEmpty
+        ? rawDevice.trim()
+        : throw const FormatException('Missing required "device" string.');
+
+    final rawOnline = json['online'];
+    final rawStatus = json['status'];
+    if (rawOnline != null && rawOnline is! bool) {
+      throw const FormatException('Invalid "online" boolean.');
+    }
+    if (rawStatus != null && rawStatus is! String) {
+      throw const FormatException('Invalid "status" string.');
     }
 
+    final statusStr = rawStatus is String && rawStatus.trim().isNotEmpty
+        ? rawStatus.trim()
+        : (rawOnline == true ? 'online' : 'offline');
+    final isOnline = rawOnline == true || statusStr.toLowerCase() == 'online';
+    if (rawOnline == null && rawStatus == null) {
+      throw const FormatException('Missing required "online" or "status".');
+    }
+
+    final robot = json['robot'] is String
+        ? (json['robot'] as String).trim()
+        : '3DOF + Gripper';
+    final wifi = json['wifi'] is String
+        ? (json['wifi'] as String).trim()
+        : (isOnline ? 'connected' : 'disconnected');
+    final ssid = json['ssid'] is String
+        ? (json['ssid'] as String).trim()
+        : 'MicroRobot';
+    final ip = json['ip'] is String
+        ? (json['ip'] as String).trim()
+        : Esp32Service.defaultIp;
+    final mode = json['mode'] is String
+        ? (json['mode'] as String).trim()
+        : 'manual';
+    final servoCount = json['servo_count'] is num
+        ? (json['servo_count'] as num).toInt()
+        : 4;
+    final hardwareConnected = json['hardware_connected'] is bool
+        ? json['hardware_connected'] as bool
+        : false;
+    final outputEnabled =
+        (json['servo_output_enabled'] as bool?) ??
+        (json['output_enabled'] as bool?) ??
+        false;
+    final emergencyStopped =
+        (json['emergency_stop'] as bool?) ??
+        (json['emergency_stopped'] as bool?) ??
+        false;
+    final motionActive = json['motion_active'] is bool
+        ? json['motion_active'] as bool
+        : false;
+    final selfTestActive = json['self_test_active'] is bool
+        ? json['self_test_active'] as bool
+        : false;
+    final selfTestCompleted = json['self_test_completed'] is bool
+        ? json['self_test_completed'] as bool
+        : false;
+    final selfTestState = json['self_test_state'] is String
+        ? (json['self_test_state'] as String).trim()
+        : 'idle';
+    final selfTestCurrentServo = json['self_test_current_servo'] is String
+        ? (json['self_test_current_servo'] as String).trim()
+        : '';
+    final selfTestProgress = json['self_test_progress'] is num
+        ? (json['self_test_progress'] as num).toInt()
+        : 0;
+    final channels = _parseChannels(json['servo_channels']);
+    final verifiedCountRaw = json['verified_servo_count'];
+    final verifiedCount = verifiedCountRaw is num
+        ? verifiedCountRaw.toInt()
+        : channels.where((c) => c.verified).length;
+
     return Esp32Status(
-      device: device.trim(),
-      status: status.trim(),
-      wifi: wifi is String ? wifi.trim() : 'unknown',
-      ip: ip is String ? ip.trim() : Esp32Service.defaultIp,
-      mode: mode is String ? mode.trim() : 'unknown',
-      servoCount: servoCount is num ? servoCount.toInt() : 4,
-      hardwareConnected: hardwareConnected is bool ? hardwareConnected : false,
-      emergencyStopped: emergencyStopped is bool ? emergencyStopped : false,
+      online: isOnline,
+      device: device,
+      robot: robot,
+      status: statusStr,
+      wifi: wifi,
+      ssid: ssid,
+      ip: ip,
+      mode: mode,
+      servoCount: servoCount,
+      verifiedServoCount: verifiedCount,
+      hardwareConnected: hardwareConnected,
+      outputEnabled: outputEnabled,
+      emergencyStopped: emergencyStopped,
+      motionActive: motionActive,
+      selfTestActive: selfTestActive,
+      selfTestCompleted: selfTestCompleted,
+      selfTestState: selfTestState,
+      selfTestCurrentServo: selfTestCurrentServo,
+      selfTestProgress: selfTestProgress,
+      servoChannels: channels,
       angles: _parseDoubleMap(json['angles']),
       targets: _parseDoubleMap(json['targets']),
     );
@@ -118,7 +268,11 @@ void showCommandFeedback(BuildContext context, CommandResult result) {
 
 class Esp32Service extends ChangeNotifier {
   static const String defaultIp = '192.168.4.1';
-  static const String expectedDeviceName = 'Micro Robot ESP32';
+  static const String expectedDeviceName = 'Micro Robot';
+  static const Set<String> acceptedDeviceNames = {
+    'Micro Robot',
+    'Micro Robot ESP32',
+  };
   static const String _ipKey = 'micro_robot_esp32_ip';
   static const MethodChannel _networkChannel = MethodChannel(
     'micro_robot/network',
@@ -131,10 +285,172 @@ class Esp32Service extends ChangeNotifier {
   bool loading = false;
   bool sendingCommand = false;
   String? errorMessage;
+  String? lastRawStatusBody;
   Esp32Status? lastStatus;
   DateTime? lastConnectedAt;
 
   String get baseUrl => 'http://$ipAddress';
+
+  List<ServoChannelStatus> get servoChannels {
+    final channels = lastStatus?.servoChannels;
+    if (channels != null && channels.isNotEmpty) {
+      return channels;
+    }
+    return [
+      for (final j in RobotJoint.values)
+        ServoChannelStatus(
+          id: j.motorId,
+          name: j.key,
+          model: j.servoType,
+          gpio: j.defaultGpio,
+          configured: false,
+          outputEnabled: false,
+          verified: false,
+        ),
+    ];
+  }
+
+  int get verifiedServoCount {
+    if (!connected || lastStatus == null) return 0;
+    if (lastStatus!.servoChannels.isNotEmpty) {
+      return lastStatus!.servoChannels.where((c) => c.verified).length;
+    }
+    return lastStatus!.verifiedServoCount;
+  }
+
+  bool get allServosVerified => verifiedServoCount >= RobotJoint.values.length;
+
+  bool get selfTestActive => connected && (lastStatus?.selfTestActive ?? false);
+
+  Future<bool> _fetchAndParseStatus({
+    required Duration timeout,
+    required String timeoutMsg,
+    required String socketMsg,
+  }) async {
+    try {
+      await _bindWifiNetworkIfAndroid();
+
+      final response = await _client
+          .get(Uri.parse('$baseUrl/status'))
+          .timeout(timeout);
+      lastRawStatusBody = response.body;
+
+      if (response.statusCode != 200) {
+        connected = false;
+        errorMessage = 'ESP32 responded with status ${response.statusCode}.';
+        notifyListeners();
+        return false;
+      }
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        connected = false;
+        errorMessage =
+            'Malformed status response from ESP32 (expected JSON object, got: ${response.body}).';
+        notifyListeners();
+        return false;
+      }
+
+      final parsedStatus = Esp32Status.fromJson(decoded);
+      if (!acceptedDeviceNames.contains(parsedStatus.device) ||
+          !parsedStatus.online) {
+        connected = false;
+        errorMessage =
+            'Unexpected ESP32 device (${parsedStatus.device}) or offline status (${parsedStatus.status}).';
+        notifyListeners();
+        return false;
+      }
+
+      lastStatus = parsedStatus;
+      lastConnectedAt = DateTime.now();
+      connected = true;
+      errorMessage = null;
+      notifyListeners();
+      return true;
+    } on TimeoutException {
+      connected = false;
+      errorMessage = timeoutMsg;
+      notifyListeners();
+      return false;
+    } on SocketException {
+      connected = false;
+      errorMessage = socketMsg;
+      notifyListeners();
+      return false;
+    } on http.ClientException {
+      connected = false;
+      errorMessage = 'HTTP communication error with ESP32.';
+      notifyListeners();
+      return false;
+    } on FormatException catch (e) {
+      connected = false;
+      final preview = (lastRawStatusBody ?? '').trim();
+      final snippet = preview.length > 120
+          ? '${preview.substring(0, 120)}...'
+          : preview;
+      errorMessage =
+          'Malformed status response from ESP32 (${e.message})${snippet.isNotEmpty ? ": $snippet" : "."}';
+      notifyListeners();
+      return false;
+    } catch (_) {
+      connected = false;
+      errorMessage = 'Unable to connect. Check the IP address and ESP32.';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Lightweight GET /status poll used during startup self-test monitoring
+  /// without flickering the connection state to "connecting".
+  Future<bool> pollStatus() {
+    return _fetchAndParseStatus(
+      timeout: const Duration(seconds: 3),
+      timeoutMsg: 'Connection timed out while monitoring startup self-test.',
+      socketMsg: 'Connection lost while monitoring startup self-test.',
+    );
+  }
+
+  /// Sends the sequential ESP32 startup self-test command.
+  Future<CommandResult> startSelfTest({
+    int delta = 5,
+    int dwellMs = 250,
+  }) async {
+    return sendCommand({
+      'type': 'self_test',
+      'delta': delta,
+      'dwell_ms': dwellMs,
+    });
+  }
+
+  /// Sends conservative individual servo test signal (never marks verified automatically).
+  Future<CommandResult> testServo(String motorId) async {
+    return sendCommand({'type': 'servo_test', 'motor': motorId});
+  }
+
+  /// Persists explicit manual user observation for a single servo channel.
+  Future<CommandResult> verifyServo(
+    String motorId, {
+    required bool verified,
+  }) async {
+    final res = await sendCommand({
+      'type': 'servo_verify',
+      'motor': motorId,
+      'verified': verified,
+    });
+    if (res.success) {
+      await connect();
+    }
+    return res;
+  }
+
+  /// Clears all channel verifications on ESP32 and refreshes /status.
+  Future<CommandResult> clearAllServoVerifications() async {
+    final res = await sendCommand({'type': 'servo_verify_clear_all'});
+    if (res.success) {
+      await connect();
+    }
+    return res;
+  }
 
   Esp32ConnectionState get connectionState {
     if (loading) return Esp32ConnectionState.connecting;
@@ -204,51 +520,11 @@ class Esp32Service extends ChangeNotifier {
     notifyListeners();
 
     try {
-      await _bindWifiNetworkIfAndroid();
-
-      final response = await _client
-          .get(Uri.parse('$baseUrl/status'))
-          .timeout(const Duration(seconds: 4));
-
-      if (response.statusCode != 200) {
-        errorMessage = 'ESP32 responded with status ${response.statusCode}.';
-        return false;
-      }
-
-      final decoded = jsonDecode(response.body);
-      if (decoded is! Map<String, dynamic>) {
-        errorMessage = 'Malformed status response from ESP32.';
-        return false;
-      }
-
-      final parsedStatus = Esp32Status.fromJson(decoded);
-      if (parsedStatus.device != expectedDeviceName ||
-          parsedStatus.status.toLowerCase() != 'online') {
-        errorMessage =
-            'Unexpected ESP32 device (${parsedStatus.device}) or status (${parsedStatus.status}).';
-        return false;
-      }
-
-      lastStatus = parsedStatus;
-      lastConnectedAt = DateTime.now();
-      connected = true;
-      errorMessage = null;
-      return true;
-    } on TimeoutException {
-      errorMessage = 'Connection timed out. Check Wi-Fi and ESP32.';
-      return false;
-    } on SocketException {
-      errorMessage = 'Could not reach ESP32. Check your Wi-Fi connection.';
-      return false;
-    } on http.ClientException {
-      errorMessage = 'HTTP communication error with ESP32.';
-      return false;
-    } on FormatException {
-      errorMessage = 'Malformed status response from ESP32.';
-      return false;
-    } catch (_) {
-      errorMessage = 'Unable to connect. Check the IP address and ESP32.';
-      return false;
+      return await _fetchAndParseStatus(
+        timeout: const Duration(seconds: 4),
+        timeoutMsg: 'Connection timed out. Check Wi-Fi and ESP32.',
+        socketMsg: 'Could not reach ESP32. Check your Wi-Fi connection.',
+      );
     } finally {
       loading = false;
       notifyListeners();

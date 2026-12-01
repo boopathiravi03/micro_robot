@@ -82,6 +82,7 @@ class _JoystickScreenState extends State<JoystickScreen>
     List<String> requiredJoints,
   ) {
     if (robot.emergencyStopped || robot.isPresetMode) return false;
+    if (esp32.selfTestActive) return false;
     if (context.read<PresentService>().isExecuting) return false;
     if (robot.isDemoMode) return true;
     if (!esp32.connected) return false;
@@ -96,6 +97,9 @@ class _JoystickScreenState extends State<JoystickScreen>
   ) {
     if (robot.emergencyStopped) {
       return 'Controls are locked by software Emergency Stop. Tap RESUME CONTROLS to unlock.';
+    }
+    if (esp32.selfTestActive) {
+      return 'Controls are locked while startup self-test is running.';
     }
     if (context.read<PresentService>().isExecuting) {
       return 'Manual controls are locked while a PRESENT is executing.';
@@ -885,7 +889,7 @@ class _JoystickScreenState extends State<JoystickScreen>
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     const Text(
-                                      'GRIPPER · G1 (MG90S)',
+                                      'GRIPPER · G1 (SG90)',
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.bold,

@@ -7,6 +7,7 @@ import 'screens/intro_screen.dart';
 import 'screens/joystick_screen.dart';
 import 'screens/presets_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/startup_self_test_screen.dart';
 import 'services/esp32_service.dart';
 import 'services/present_service.dart';
 
@@ -146,226 +147,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (_startingEngine) return;
     setState(() => _startingEngine = true);
 
-    // Short non-blocking animation delay; never moves servos or sends /control.
-    await Future<void>.delayed(const Duration(milliseconds: 220));
+    final completed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(builder: (_) => const StartupSelfTestScreen()),
+    );
+
     if (!mounted) return;
-
-    final checks = <DiagnosticCheckItem>[
-      DiagnosticCheckItem(
-        title: '1. ESP32 connection',
-        status: esp32.connected
-            ? DiagnosticStatus.pass
-            : esp32.connectionState == Esp32ConnectionState.error
-            ? DiagnosticStatus.fail
-            : DiagnosticStatus.warning,
-        detail: esp32.connected
-            ? 'Connected to ${esp32.ipAddress}.'
-            : esp32.errorMessage ??
-                  'ESP32 offline (${esp32.ipAddress}). Connect in Settings.',
-      ),
-      DiagnosticCheckItem(
-        title: '2. HTTP communication',
-        status: esp32.connected
-            ? DiagnosticStatus.pass
-            : DiagnosticStatus.warning,
-        detail: esp32.connected
-            ? 'HTTP /status endpoint reachable.'
-            : 'Skipped live HTTP command check while ESP32 is offline.',
-      ),
-      DiagnosticCheckItem(
-        title: '3. Servo controller communication',
-        status:
-            (esp32.connected && (esp32.lastStatus?.hardwareConnected ?? false))
-            ? DiagnosticStatus.pass
-            : DiagnosticStatus.notTested,
-        detail: esp32.connected && esp32.lastStatus != null
-            ? (esp32.lastStatus!.hardwareConnected
-                  ? 'Hardware servos connected (${esp32.lastStatus!.servoCount} channels).'
-                  : 'ESP32 online, but hardware_connected=false (servos not connected).')
-            : 'Physical servo feedback sensors not present; no automatic motion performed.',
-      ),
-      DiagnosticCheckItem(
-        title: '4. Four actuator channel configuration',
-        status: DiagnosticStatus.pass,
-        detail:
-            'Configured 4 actuators: J1 Base (MG996R), J2 Shoulder (MG996R), J3 Elbow (MG996R), G1 Gripper (MG90S).',
-      ),
-      DiagnosticCheckItem(
-        title: '5. Saved calibration configuration',
-        status: robot.isFullyCalibrated
-            ? DiagnosticStatus.pass
-            : DiagnosticStatus.warning,
-        detail: '${robot.calibratedJointCount}/4 actuators verified.',
-      ),
-      DiagnosticCheckItem(
-        title: '6. Emergency Stop state',
-        status: robot.emergencyStopped
-            ? DiagnosticStatus.fail
-            : DiagnosticStatus.pass,
-        detail: robot.emergencyStopped
-            ? 'Software Emergency Stop is ACTIVE. Movement is locked until resumed.'
-            : 'Software Emergency Stop is ready.',
-      ),
-      DiagnosticCheckItem(
-        title: '7. Operating mode & safety restrictions',
-        status: robot.isDemoMode
-            ? DiagnosticStatus.warning
-            : DiagnosticStatus.pass,
-        detail: switch (robot.mode) {
-          RobotMode.demo =>
-            'Demo Mode active: simulated preview only; physical movement commands blocked.',
-          RobotMode.manual =>
-            'Manual Mode active: hardware movement gated by connection, calibration, and E-Stop.',
-          RobotMode.preset =>
-            'Preset Mode active: joysticks locked; presets gated by limits and calibration.',
-        },
-      ),
-    ];
-
-    final EngineInitStatus finalStatus;
-    final String summaryMessage;
-
-    if (robot.emergencyStopped ||
-        (!esp32.connected && !robot.isDemoMode) ||
-        esp32.connectionState == Esp32ConnectionState.error) {
-      finalStatus = EngineInitStatus.failed;
-      summaryMessage = robot.emergencyStopped
-          ? 'FAILED: Emergency Stop is active. Resume controls before operating.'
-          : 'FAILED: ESP32 is not connected. Connect in Settings before hardware movement.';
-    } else if (!robot.isFullyCalibrated || robot.isDemoMode) {
-      finalStatus = EngineInitStatus.warning;
-      summaryMessage = !robot.isFullyCalibrated
-          ? 'WARNING: Calibration incomplete (${robot.calibratedJointCount}/4 verified). Complete calibration before physical movement.'
-          : 'WARNING: Demo Mode active. Simulated preview only; switch to Manual/Preset for hardware.';
-    } else {
-      finalStatus = EngineInitStatus.ready;
-      summaryMessage =
-          'READY: All system checks and safety prerequisites passed.';
-    }
-
     setState(() {
       _startingEngine = false;
-      _lastEngineStatus = finalStatus;
-      _lastEngineMessage = summaryMessage;
+      if (completed == true) {
+        _lastEngineStatus = EngineInitStatus.ready;
+        _lastEngineMessage = 'Command sequence completed.';
+      } else if (robot.emergencyStopped) {
+        _lastEngineStatus = EngineInitStatus.failed;
+        _lastEngineMessage = 'Emergency Stop active.';
+      } else {
+        _lastEngineStatus = EngineInitStatus.warning;
+        _lastEngineMessage = esp32.errorMessage ?? 'Startup test interrupted.';
+      }
     });
-
-    if (!mounted) return;
-
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          backgroundColor: panel,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: BorderSide(color: finalStatus.color.withValues(alpha: 0.5)),
-          ),
-          title: Row(
-            children: [
-              Icon(
-                finalStatus == EngineInitStatus.ready
-                    ? Icons.check_circle
-                    : finalStatus == EngineInitStatus.warning
-                    ? Icons.warning_amber_rounded
-                    : Icons.error_outline,
-                color: finalStatus.color,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'ROBOT CHECK · ${finalStatus.label}',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: finalStatus.color,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    summaryMessage,
-                    style: const TextStyle(fontSize: 12, color: Colors.white70),
-                  ),
-                  const SizedBox(height: 12),
-                  ...checks.map((c) {
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: c.status.color.withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              c.status.label,
-                              style: TextStyle(
-                                color: c.status.color,
-                                fontSize: 9,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  c.title,
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                Text(
-                                  c.detail,
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: muted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  }),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Close'),
-            ),
-            if (finalStatus == EngineInitStatus.ready)
-              ElevatedButton(
-                onPressed: () {
-                  Navigator.pop(dialogContext);
-                  widget.onNavigate(1);
-                },
-                child: const Text('Enter Control'),
-              ),
-          ],
-        );
-      },
-    );
   }
 
   void _openAdvancedCalibration() {

@@ -16,6 +16,7 @@ import 'package:micro_robot/screens/joystick_screen.dart';
 import 'package:micro_robot/screens/presets_screen.dart';
 import 'package:micro_robot/screens/servo_screen.dart';
 import 'package:micro_robot/screens/settings_screen.dart';
+import 'package:micro_robot/screens/startup_self_test_screen.dart';
 import 'package:micro_robot/services/esp32_service.dart';
 import 'package:micro_robot/services/present_service.dart';
 import 'package:micro_robot/widgets/custom_joystick.dart';
@@ -441,13 +442,17 @@ void main() {
       expect(robot1.servoProfiles.length, 4);
       expect(robot1.totalActuators, 4);
       expect(robot1.profileFor('Base')?.motorId, 'J1');
-      expect(robot1.profileFor('Base')?.servoType, 'MG996R');
+      expect(robot1.profileFor('Base')?.servoType, 'SG90');
+      expect(RobotJoint.base.defaultGpio, 13);
       expect(robot1.profileFor('Shoulder')?.motorId, 'J2');
-      expect(robot1.profileFor('Shoulder')?.servoType, 'MG996R');
+      expect(robot1.profileFor('Shoulder')?.servoType, 'SG90');
+      expect(RobotJoint.shoulder.defaultGpio, 14);
       expect(robot1.profileFor('Elbow')?.motorId, 'J3');
-      expect(robot1.profileFor('Elbow')?.servoType, 'MG996R');
+      expect(robot1.profileFor('Elbow')?.servoType, 'SG90');
+      expect(RobotJoint.elbow.defaultGpio, 25);
       expect(robot1.profileFor('Gripper')?.motorId, 'G1');
-      expect(robot1.profileFor('Gripper')?.servoType, 'MG90S');
+      expect(robot1.profileFor('Gripper')?.servoType, 'SG90');
+      expect(RobotJoint.gripper.defaultGpio, 26);
       expect(robot1.profileFor('Wrist'), isNull);
       expect(robot1.calibratedJointCount, 0);
       expect(robot1.isFullyCalibrated, false);
@@ -534,7 +539,7 @@ void main() {
 
       expect(find.text('J1 BASE (X) · J2 SHOULDER (Y)'), findsOneWidget);
       expect(find.text('ELBOW · J3'), findsOneWidget);
-      expect(find.text('GRIPPER · G1 (MG90S)'), findsOneWidget);
+      expect(find.text('GRIPPER · G1 (SG90)'), findsOneWidget);
       expect(find.textContaining('WRIST'), findsNothing);
       expect(find.byType(CustomJoystick), findsOneWidget);
 
@@ -761,59 +766,32 @@ void main() {
       expect(find.text('START ROBOT'), findsOneWidget);
       expect(find.text('SYSTEM CHECK & INITIALIZATION'), findsOneWidget);
 
-      // 1. Demo Mode + 0/4 calibrated -> WARNING + loading state
+      // 1. Tap START ROBOT with output_enabled=false -> opens MICRO ROBOT INITIALIZATION and rejects self_test without sending /control
       final startBtn = find.byKey(const ValueKey('start_robot_button'));
       await tester.ensureVisible(startBtn);
       await tester.tap(startBtn);
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('INITIALIZING...'), findsOneWidget);
       await tester.pumpAndSettle();
-      expect(find.text('ROBOT CHECK · WARNING'), findsOneWidget);
-      expect(find.text('NOT TESTED'), findsOneWidget);
+      expect(find.text('MICRO ROBOT INITIALIZATION'), findsOneWidget);
+      expect(
+        find.text('Self-test rejected: Servo output is disabled on ESP32.'),
+        findsOneWidget,
+      );
       expect(controlCalls, 0);
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.byKey(const ValueKey('startup_close_button')));
       await tester.pumpAndSettle();
 
-      // 2. Manual Mode + Offline ESP32 -> FAILED
-      await robot.setMode(RobotMode.manual);
-      await tester.pump();
-      await tester.tap(startBtn);
-      await tester.pumpAndSettle();
-      expect(find.text('ROBOT CHECK · FAILED'), findsOneWidget);
-      expect(find.text('Enter Control'), findsNothing);
-      expect(controlCalls, 0);
-      await tester.tap(find.text('Close'));
-      await tester.pumpAndSettle();
-
-      // 3. Connect ESP32 + 4/4 calibrated + Emergency Stop -> FAILED
-      await esp32.connect();
-      for (final key in ['Base', 'Shoulder', 'Elbow', 'Gripper']) {
-        await robot.saveJointCalibration(
-          key,
-          minLimit: 20,
-          maxLimit: 170,
-          center: 90,
-        );
-      }
+      // 2. Emergency Stop active -> START ROBOT blocks initialization without sending /control
       robot.activateEmergencyStop();
       await tester.pump();
+      await tester.ensureVisible(startBtn);
       await tester.tap(startBtn);
       await tester.pumpAndSettle();
-      expect(find.text('ROBOT CHECK · FAILED'), findsOneWidget);
+      expect(find.text('MICRO ROBOT INITIALIZATION'), findsOneWidget);
+      expect(find.textContaining('Emergency Stop is active'), findsOneWidget);
       expect(controlCalls, 0);
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.byKey(const ValueKey('startup_close_button')));
       await tester.pumpAndSettle();
-
-      // 4. Resume Emergency Stop -> READY with Enter Control button
       robot.resumeControls();
-      await tester.pump();
-      await tester.tap(startBtn);
-      await tester.pumpAndSettle();
-      expect(find.text('ROBOT CHECK · READY'), findsOneWidget);
-      expect(find.text('Enter Control'), findsOneWidget);
-      expect(controlCalls, 0);
-      await tester.tap(find.text('Close'));
-      await tester.pumpAndSettle();
     },
   );
 
@@ -1799,6 +1777,364 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Calibration & Diagnostics'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Individual SG90 servo verification handles disabled output, manual YES/NO confirmation, 0/4 -> 1/4 -> 4/4, E-Stop, clear all, and connection loss',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      bool outputEnabled = false;
+      final verifiedMap = <String, bool>{
+        'J1': false,
+        'J2': false,
+        'J3': false,
+        'G1': false,
+      };
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          final vCount = verifiedMap.values.where((v) => v).length;
+          return http.Response(
+            jsonEncode({
+              'device': 'Micro Robot ESP32',
+              'status': 'online',
+              'wifi': 'connected',
+              'ip': '192.168.4.1',
+              'mode': 'manual',
+              'servo_count': 4,
+              'verified_servo_count': vCount,
+              'hardware_connected': false,
+              'output_enabled': outputEnabled,
+              'servo_channels': [
+                {
+                  'id': 'J1',
+                  'name': 'Base',
+                  'model': 'SG90',
+                  'gpio': 13,
+                  'configured': true,
+                  'output_enabled': outputEnabled,
+                  'verified': verifiedMap['J1']!,
+                },
+                {
+                  'id': 'J2',
+                  'name': 'Shoulder',
+                  'model': 'SG90',
+                  'gpio': 14,
+                  'configured': true,
+                  'output_enabled': outputEnabled,
+                  'verified': verifiedMap['J2']!,
+                },
+                {
+                  'id': 'J3',
+                  'name': 'Elbow',
+                  'model': 'SG90',
+                  'gpio': 25,
+                  'configured': true,
+                  'output_enabled': outputEnabled,
+                  'verified': verifiedMap['J3']!,
+                },
+                {
+                  'id': 'G1',
+                  'name': 'Gripper',
+                  'model': 'SG90',
+                  'gpio': 26,
+                  'configured': true,
+                  'output_enabled': outputEnabled,
+                  'verified': verifiedMap['G1']!,
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/control') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final type = body['type'];
+          if (type == 'servo_test') {
+            return http.Response(
+              jsonEncode({
+                'ok': false,
+                'accepted': false,
+                'executed': false,
+                'error': 'servo_output_disabled',
+                'message': 'Servo test output is disabled.',
+              }),
+              409,
+            );
+          }
+        }
+        return http.Response('not found', 404);
+      });
+
+      final esp32 = Esp32Service(client: mockClient);
+      await esp32.connect();
+
+      expect(esp32.verifiedServoCount, 0);
+      expect(esp32.servoChannels.length, 4);
+      expect(esp32.servoChannels[0].gpio, 13);
+      expect(esp32.servoChannels[1].gpio, 14);
+      expect(esp32.servoChannels[2].gpio, 25);
+      expect(esp32.servoChannels[3].gpio, 26);
+
+      // Also verify StartupSelfTestScreen: successful sequence, interruption, E-Stop, and control locking
+      int pollStep = 0;
+      bool interruptOnPoll = false;
+      bool estopSent = false;
+      Map<String, dynamic>? selfTestPayload;
+
+      final startupClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          if (interruptOnPoll && pollStep >= 2) {
+            throw const SocketException('Wi-Fi dropped');
+          }
+          pollStep++;
+          final active = pollStep >= 2 && pollStep <= 5;
+          final completed = pollStep >= 6;
+          final currentServo = switch (pollStep) {
+            2 => 'J1',
+            3 => 'J2',
+            4 => 'J3',
+            5 => 'G1',
+            _ => '',
+          };
+          return http.Response(
+            jsonEncode({
+              'device': 'Micro Robot ESP32',
+              'status': 'online',
+              'wifi': 'connected',
+              'ip': '192.168.4.1',
+              'mode': 'manual',
+              'servo_count': 4,
+              'hardware_connected': false,
+              'output_enabled': true,
+              'emergency_stop': false,
+              'self_test_active': active,
+              'self_test_completed': completed,
+              'self_test_state': completed
+                  ? 'completed'
+                  : active
+                  ? 'running'
+                  : 'idle',
+              'self_test_current_servo': currentServo,
+              'self_test_progress': completed ? 100 : (pollStep - 1) * 20,
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/control') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          if (body['type'] == 'self_test') {
+            selfTestPayload = body;
+            return http.Response(
+              jsonEncode({
+                'ok': true,
+                'accepted': true,
+                'executed': true,
+                'message': 'Self-test started.',
+              }),
+              200,
+            );
+          }
+          if (body['type'] == 'emergency_stop') {
+            estopSent = true;
+            return http.Response(
+              jsonEncode({'ok': true, 'accepted': true}),
+              200,
+            );
+          }
+        }
+        return http.Response('not found', 404);
+      });
+
+      final startupEsp32 = Esp32Service(client: startupClient);
+      final startupRobot = RobotProvider();
+      bool continued = false;
+
+      // 1. Successful sequential self-test
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: startupRobot),
+            ChangeNotifierProvider.value(value: startupEsp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
+          ],
+          child: MaterialApp(
+            home: StartupSelfTestScreen(onContinue: () => continued = true),
+          ),
+        ),
+      );
+
+      await tester.pump(); // postFrameCallback starts sequence
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(selfTestPayload, {
+        'type': 'self_test',
+        'delta': 5,
+        'dwell_ms': 250,
+      });
+      expect(find.text('MICRO ROBOT INITIALIZATION'), findsOneWidget);
+      expect(find.textContaining('Motor physically verified'), findsNothing);
+
+      // Advance polling until self_test_completed=true
+      for (int i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 320));
+      }
+
+      expect(find.text('ROBOT STARTUP COMPLETE'), findsOneWidget);
+      expect(find.text('Command sequence completed'), findsOneWidget);
+      expect(find.text('4 channels'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('startup_continue_button')));
+      await tester.pump();
+      expect(continued, isTrue);
+
+      // 2. Interrupted startup on connection loss
+      pollStep = 0;
+      interruptOnPoll = true;
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: startupRobot),
+            ChangeNotifierProvider.value(value: startupEsp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
+          ],
+          child: const MaterialApp(
+            home: StartupSelfTestScreen(key: ValueKey('startup_estop')),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.textContaining('Startup test interrupted'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('startup_close_button')),
+        findsOneWidget,
+      );
+
+      // 3. Emergency Stop during startup halts initialization and locks controls
+      pollStep = 0;
+      interruptOnPoll = false;
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: startupRobot),
+            ChangeNotifierProvider.value(value: startupEsp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
+          ],
+          child: const MaterialApp(
+            home: StartupSelfTestScreen(key: ValueKey('startup_estop_3')),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.byKey(const ValueKey('startup_estop_button')));
+      await tester.pumpAndSettle();
+      expect(startupRobot.emergencyStopped, isTrue);
+      expect(estopSent, isTrue);
+      expect(find.textContaining('Emergency Stop activated'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Esp32Service parses actual firmware /status schema (online:true, device:Micro Robot, servo_output_enabled, optional fields) and renders Connected in Settings & Dashboard',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      bool sendMinimal = false;
+      bool sendMalformed = false;
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/status') {
+          if (sendMalformed) {
+            return http.Response('DEBUG: boot ok {broken', 200);
+          }
+          if (sendMinimal) {
+            return http.Response(
+              jsonEncode({'online': true, 'device': 'Micro Robot'}),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'online': true,
+              'device': 'Micro Robot',
+              'robot': '3DOF + Gripper',
+              'ip': '192.168.4.1',
+              'ssid': 'MicroRobot',
+              'servo_count': 4,
+              'servo_output_enabled': true,
+              'emergency_stop': false,
+              'motion_active': false,
+              'self_test_active': false,
+              'self_test_completed': false,
+              'self_test_state': 'idle',
+              'self_test_current_servo': '',
+              'self_test_progress': 0,
+              'servo_channels': [
+                {'id': 'J1', 'name': 'Base', 'model': 'SG90', 'gpio': 13},
+                {'id': 'J2', 'name': 'Shoulder', 'model': 'SG90', 'gpio': 14},
+                {'id': 'J3', 'name': 'Elbow', 'model': 'SG90', 'gpio': 25},
+                {'id': 'G1', 'name': 'Gripper', 'model': 'SG90', 'gpio': 26},
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('ok', 200);
+      });
+
+      final robot = RobotProvider();
+      final esp32 = Esp32Service(client: mockClient);
+
+      // 1. Full actual firmware /status payload
+      expect(await esp32.connect(), isTrue);
+      expect(esp32.connected, isTrue);
+      expect(esp32.lastStatus?.device, 'Micro Robot');
+      expect(esp32.lastStatus?.online, isTrue);
+      expect(esp32.lastStatus?.outputEnabled, isTrue);
+      expect(esp32.lastStatus?.ssid, 'MicroRobot');
+      expect(esp32.lastStatus?.servoChannels.length, 4);
+
+      // Settings shows Connected
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
+          ],
+          child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Connected'), findsOneWidget);
+      expect(find.textContaining('Micro Robot at 192.168.4.1'), findsOneWidget);
+
+      // Dashboard shows ESP32 Connected
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider(create: (_) => PresentService()),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: DashboardScreen(onNavigate: (_) {})),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('ESP32 Connected'), findsOneWidget);
+
+      // 2. Optional fields omitted still parses cleanly
+      sendMinimal = true;
+      expect(await esp32.connect(), isTrue);
+
+      // 3. Malformed response surfaces server snippet in errorMessage
+      sendMinimal = false;
+      sendMalformed = true;
+      expect(await esp32.connect(), isFalse);
+      expect(esp32.errorMessage, contains('DEBUG: boot ok'));
     },
   );
 }

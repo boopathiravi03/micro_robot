@@ -85,10 +85,10 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     ];
 
     final jointEntries = [
-      ('4. J1 Base channel (MG996R)', 'Base'),
-      ('5. J2 Shoulder channel (MG996R)', 'Shoulder'),
-      ('6. J3 Elbow channel (MG996R)', 'Elbow'),
-      ('7. G1 Gripper channel (MG90S)', 'Gripper'),
+      ('4. J1 Base channel (SG90 · GPIO 13)', 'Base'),
+      ('5. J2 Shoulder channel (SG90 · GPIO 14)', 'Shoulder'),
+      ('6. J3 Elbow channel (SG90 · GPIO 25)', 'Elbow'),
+      ('7. G1 Gripper channel (SG90 · GPIO 26)', 'Gripper'),
     ];
 
     for (final entry in jointEntries) {

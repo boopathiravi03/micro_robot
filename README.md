@@ -4,12 +4,12 @@ Flutter mobile controller and ESP32-WROOM HTTP firmware for the **Micro Robot 3D
 
 ## Robot Configuration (3DOF + Gripper)
 
-| ID | Joint / Actuator | Servo Model | Role |
-|---|---|---|---|
-| **J1** | Base | MG996R | Base rotation |
-| **J2** | Shoulder | MG996R | Shoulder elevation |
-| **J3** | Elbow | MG996R | Forearm extension/bend |
-| **G1** | Gripper | MG90S | Independent open/close/stop |
+| ID | Joint / Actuator | Servo Model | GPIO | Role |
+|---|---|---|---|---|
+| **J1** | Base | SG90 | `13` | Base rotation |
+| **J2** | Shoulder | SG90 | `14` | Shoulder elevation |
+| **J3** | Elbow | SG90 | `25` | Forearm extension/bend |
+| **G1** | Gripper | SG90 | `26` | Independent open/close/stop |
 
 *(There is no 4th wrist joint in this 3DOF mechanical design.)*
 

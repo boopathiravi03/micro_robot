@@ -473,7 +473,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   SizedBox(height: 4),
                   Text(
-                    'Actuators: 3 × MG996R (J1–J3) + 1 × MG90S (G1) · ESP32 DevKit V1',
+                    'Actuators: 4 × SG90 (J1–J3, G1) · ESP32 DevKit V1',
                     style: TextStyle(color: _settingsMuted, fontSize: 12),
                   ),
                 ],
