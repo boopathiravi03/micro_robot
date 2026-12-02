@@ -694,6 +694,9 @@ class Esp32Service extends ChangeNotifier {
       _elbowStopPending = true;
     } else {
       if (_elbowStopPending) {
+        debugPrint(
+          '[Esp32Service] Elbow movement rejected while stop pending: $payload',
+        );
         return Future.value(
           const CommandResult(
             success: false,
@@ -704,6 +707,7 @@ class Esp32Service extends ChangeNotifier {
           ),
         );
       }
+      debugPrint('[Esp32Service] Elbow movement queued: $payload');
       _pendingElbowPayload = Map<String, dynamic>.from(payload);
       _pendingElbowCompleter ??= Completer<CommandResult>();
     }
@@ -722,17 +726,22 @@ class Esp32Service extends ChangeNotifier {
       while (_pendingElbowPayload != null && connected) {
         final payload = _pendingElbowPayload!;
         final completer = _pendingElbowCompleter;
+        final isStop = payload['type'] == 'stop';
 
         _pendingElbowPayload = null;
         _pendingElbowCompleter = null;
-        _elbowStopPending = false;
+        _elbowStopPending = isStop;
 
         final result = await sendCommand(payload);
+        if (isStop && _pendingElbowPayload == null) {
+          _elbowStopPending = false;
+        }
         if (completer != null && !completer.isCompleted) {
           completer.complete(result);
         }
       }
     } finally {
+      _elbowStopPending = false;
       _elbowInFlight = false;
     }
   }
@@ -797,6 +806,9 @@ class Esp32Service extends ChangeNotifier {
       _joystickReleasePending = true;
     } else {
       if (_joystickReleasePending) {
+        debugPrint(
+          '[Esp32Service] Joystick movement rejected while stop/release pending: $payload',
+        );
         return Future.value(
           const CommandResult(
             success: false,
@@ -807,6 +819,7 @@ class Esp32Service extends ChangeNotifier {
           ),
         );
       }
+      debugPrint('[Esp32Service] Joystick movement queued: $payload');
       _pendingJoystickPayload = Map<String, dynamic>.from(payload);
       _pendingJoystickCompleter ??= Completer<CommandResult>();
     }
@@ -825,17 +838,25 @@ class Esp32Service extends ChangeNotifier {
       while (_pendingJoystickPayload != null && connected) {
         final payload = _pendingJoystickPayload!;
         final completer = _pendingJoystickCompleter;
+        final isRelease =
+            payload['type'] == 'stop' ||
+            (((payload['x'] as num?)?.toDouble() ?? 0.0).abs() < 0.001 &&
+                ((payload['y'] as num?)?.toDouble() ?? 0.0).abs() < 0.001);
 
         _pendingJoystickPayload = null;
         _pendingJoystickCompleter = null;
-        _joystickReleasePending = false;
+        _joystickReleasePending = isRelease;
 
         final result = await sendCommand(payload);
+        if (isRelease && _pendingJoystickPayload == null) {
+          _joystickReleasePending = false;
+        }
         if (completer != null && !completer.isCompleted) {
           completer.complete(result);
         }
       }
     } finally {
+      _joystickReleasePending = false;
       _joystickInFlight = false;
     }
   }
@@ -869,6 +890,12 @@ class Esp32Service extends ChangeNotifier {
             body: jsonEncode(command),
           )
           .timeout(const Duration(seconds: 3));
+
+      if (type == 'stop' || type == 'joystick' || type == 'servo') {
+        debugPrint(
+          '[Esp32Service] HTTP response ($type): status=${response.statusCode} body=${response.body}',
+        );
+      }
 
       Map<String, dynamic>? bodyJson;
       try {

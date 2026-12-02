@@ -2991,4 +2991,84 @@ void main() {
       await navGesture.up();
     },
   );
+
+  test(
+    'Movement commands arriving while STOP HTTP request is in flight cannot execute after STOP',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final sentPayloads = <Map<String, dynamic>>[];
+      final gates = <Completer<http.Response>>[];
+
+      final client = MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/status') {
+          return http.Response(
+            jsonEncode({
+              'online': true,
+              'device': 'Micro Robot',
+              'ip': '192.168.4.1',
+              'servo_count': 4,
+              'hardware_connected': false,
+              'servo_output_enabled': true,
+              'emergency_stop': false,
+            }),
+            200,
+          );
+        }
+        sentPayloads.add(jsonDecode(request.body) as Map<String, dynamic>);
+        final gate = Completer<http.Response>();
+        gates.add(gate);
+        return gate.future;
+      });
+
+      final esp32 = Esp32Service(client: client);
+      await esp32.connect();
+
+      // 1. Joystick STOP in-flight blocks late joystick movement
+      final stopJoyFuture = esp32.stopMotors(const ['J1', 'J2']);
+      await Future<void>.delayed(Duration.zero);
+      expect(sentPayloads.length, 1);
+      expect(sentPayloads.last['type'], 'stop');
+
+      final lateJoyMove = await esp32.sendJoystickCommand({
+        'type': 'joystick',
+        'x': 0.8,
+        'y': 0.0,
+        'speed': 50,
+      });
+      expect(lateJoyMove.errorCode, 'superseded_by_release');
+
+      gates[0].complete(
+        http.Response(
+          jsonEncode({'ok': true, 'accepted': true, 'executed': true}),
+          200,
+        ),
+      );
+      expect((await stopJoyFuture).success, isTrue);
+      expect(sentPayloads.length, 1);
+
+      // 2. Elbow STOP in-flight blocks late Elbow movement
+      final stopElbowFuture = esp32.stopMotor('J3');
+      await Future<void>.delayed(Duration.zero);
+      expect(sentPayloads.length, 2);
+      expect(sentPayloads.last['type'], 'stop');
+      expect(sentPayloads.last['motor'], 'J3');
+
+      final lateElbowMove = await esp32.sendElbowCommand({
+        'type': 'servo',
+        'motor': 'J3',
+        'angle': 115,
+        'speed': 50,
+      });
+      expect(lateElbowMove.errorCode, 'superseded_by_release');
+
+      gates[1].complete(
+        http.Response(
+          jsonEncode({'ok': true, 'accepted': true, 'executed': true}),
+          200,
+        ),
+      );
+      expect((await stopElbowFuture).success, isTrue);
+      expect(sentPayloads.length, 2);
+    },
+  );
 }

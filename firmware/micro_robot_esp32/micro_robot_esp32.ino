@@ -54,6 +54,10 @@ unsigned long lastMotionUpdate = 0;
 unsigned long lastCommandTime = 0;
 int motionStep = 2; // degrees per 20 ms tick; speed commands adjust this.
 
+bool stopIssued[SERVO_COUNT] = {false, false, false, false};
+bool anyStopIssued = false;
+unsigned long lastStopTime = 0;
+
 bool joystickActive = false;
 unsigned long lastJoystickCommandTime = 0;
 static const unsigned long JOYSTICK_TIMEOUT_MS = 400;
@@ -172,6 +176,10 @@ void updateMotion() {
 
   bool moving = false;
   for (int i = 0; i < SERVO_COUNT; i++) {
+    if (stopIssued[i]) {
+      targetAngle[i] = currentAngle[i];
+      continue;
+    }
     bool jointMoved = false;
     if (currentAngle[i] < targetAngle[i]) {
       currentAngle[i] = min(currentAngle[i] + motionStep, targetAngle[i]);
@@ -185,6 +193,17 @@ void updateMotion() {
 
     if (jointMoved && servoAttached[i]) {
       servos[i].write(currentAngle[i]);
+      if (anyStopIssued) {
+        Serial.printf(
+          "[MOTION_AFTER_STOP] dt_ms=%lu %s GPIO %d current=%d target=%d motionActive=%s\n",
+          now - lastStopTime,
+          JOINT_CONFIGS[i].motorId,
+          JOINT_CONFIGS[i].gpioPin,
+          currentAngle[i],
+          targetAngle[i],
+          moving ? "true" : "false"
+        );
+      }
     }
   }
 
@@ -514,8 +533,10 @@ void handleControl() {
     preferences.putBool("estop", false);
     joystickActive = false;
     motionActive = false;
+    anyStopIssued = false;
     for (int i = 0; i < SERVO_COUNT; i++) {
       targetAngle[i] = currentAngle[i];
+      stopIssued[i] = false;
     }
     lastCommand = type;
     Serial.printf("[RESUME] command=%s estop=false targets_preserved=true\n", type.c_str());
@@ -579,24 +600,38 @@ void handleControl() {
 
     for (int i = 0; i < SERVO_COUNT; i++) {
       if (stopMask[i]) {
+        const int prevCurrent = currentAngle[i];
+        const int prevTarget = targetAngle[i];
         targetAngle[i] = currentAngle[i];
+        stopIssued[i] = true;
         attachServo(i);
         if (servoAttached[i]) {
           servos[i].write(currentAngle[i]);
         }
         Serial.printf(
-          "[STOP] %s GPIO %d holding current=%d attached=%s\n",
+          "[STOP] %s GPIO %d before(current=%d target=%d) -> after(current=%d target=%d) attached=%s\n",
           JOINT_CONFIGS[i].motorId,
           JOINT_CONFIGS[i].gpioPin,
+          prevCurrent,
+          prevTarget,
           currentAngle[i],
+          targetAngle[i],
           servoAttached[i] ? "yes" : "no"
         );
       }
     }
 
+    anyStopIssued = true;
+    lastStopTime = millis();
     motionActive = !allAtTarget();
     lastCommand = "stop";
-    lastCommandTime = millis();
+    lastCommandTime = lastStopTime;
+    Serial.printf(
+      "[STOP_SUMMARY] motionActive=%s joystickActive=%s selfTestActive=%s\n",
+      motionActive ? "true" : "false",
+      joystickActive ? "true" : "false",
+      selfTestActive ? "true" : "false"
+    );
     sendResult(200, true, "Selected motors stopped and holding current angle", true, ENABLE_SERVO_OUTPUT);
     return;
   }
@@ -620,6 +655,10 @@ void handleControl() {
     }
 
     joystickActive = false;
+    anyStopIssued = false;
+    for (int i = 0; i < SERVO_COUNT; i++) {
+      stopIssued[i] = false;
+    }
     selfTestDelta = requestedDelta;
     selfTestDwellMs = requestedDwell;
     selfTestServoIndex = 0;
@@ -692,7 +731,17 @@ void handleControl() {
       return;
     }
 
+    if (anyStopIssued) {
+      Serial.printf(
+        "[CMD_AFTER_STOP] type=servo motor=%s dt_ms=%lu angle=%d speed=%d\n",
+        JOINT_CONFIGS[index].motorId,
+        millis() - lastStopTime,
+        angle,
+        speed
+      );
+    }
     joystickActive = false;
+    stopIssued[index] = false;
     motionStep = map(speed, 1, 100, 1, 5);
     setTarget(index, angle);
     lastCommand = String("servo:") + JOINT_CONFIGS[index].motorId;
@@ -744,6 +793,7 @@ void handleControl() {
         ? static_cast<int>(GRIPPER_OPEN_ANGLE)
         : static_cast<int>(GRIPPER_CLOSE_ANGLE);
     joystickActive = false;
+    stopIssued[3] = false;
     setTarget(3, angle);
     lastCommand = open ? "gripper:open" : "gripper:close";
     lastCommandTime = millis();
@@ -801,19 +851,41 @@ void handleControl() {
       return;
     }
 
+    Serial.printf(
+      "[JOYSTICK_IN] rawX=%.2f rawY=%.2f x=%d y=%d speed=%d estop=%s\n",
+      rawX,
+      rawY,
+      x,
+      y,
+      speed,
+      emergencyStopped ? "true" : "false"
+    );
+
     if (fabs(rawX) < 5.0f && fabs(rawY) < 5.0f) {
+      const int prevJ1Target = targetAngle[0];
+      const int prevJ2Target = targetAngle[1];
       holdJoystickAtCurrentPosition();
+      stopIssued[0] = true;
+      stopIssued[1] = true;
+      anyStopIssued = true;
+      lastStopTime = millis();
       attachServo(0);
       attachServo(1);
+      if (servoAttached[0]) servos[0].write(currentAngle[0]);
+      if (servoAttached[1]) servos[1].write(currentAngle[1]);
       lastCommand = "joystick:neutral";
-      lastCommandTime = millis();
+      lastCommandTime = lastStopTime;
 
       Serial.printf(
-        "[JOYSTICK_NEUTRAL] J1(GPIO %d)=%d(att=%s) J2(GPIO %d)=%d(att=%s) estop=%s\n",
+        "[JOYSTICK_NEUTRAL] J1(GPIO %d) cur=%d prevTarget=%d->%d(att=%s) J2(GPIO %d) cur=%d prevTarget=%d->%d(att=%s) estop=%s\n",
         JOINT_CONFIGS[0].gpioPin,
+        currentAngle[0],
+        prevJ1Target,
         targetAngle[0],
         servoAttached[0] ? "yes" : "no",
         JOINT_CONFIGS[1].gpioPin,
+        currentAngle[1],
+        prevJ2Target,
         targetAngle[1],
         servoAttached[1] ? "yes" : "no",
         emergencyStopped ? "true" : "false"
@@ -823,7 +895,19 @@ void handleControl() {
       return;
     }
 
+    if (anyStopIssued) {
+      Serial.printf(
+        "[CMD_AFTER_STOP] type=joystick dt_ms=%lu x=%d y=%d speed=%d\n",
+        millis() - lastStopTime,
+        x,
+        y,
+        speed
+      );
+    }
+
     joystickActive = true;
+    stopIssued[0] = false;
+    stopIssued[1] = false;
     lastJoystickCommandTime = millis();
     motionStep = map(speed, 1, 100, 1, 5);
 
@@ -875,7 +959,14 @@ void handleControl() {
       return;
     }
 
+    if (anyStopIssued) {
+      Serial.printf("[CMD_AFTER_STOP] type=preset dt_ms=%lu\n", millis() - lastStopTime);
+    }
     joystickActive = false;
+    anyStopIssued = false;
+    for (int i = 0; i < SERVO_COUNT; i++) {
+      stopIssued[i] = false;
+    }
     motionStep = map(speed, 1, 100, 1, 5);
     setAllTargets(parsed);
     lastCommand = "preset";
@@ -895,9 +986,14 @@ void handleControl() {
   }
 
   if (type == "home") {
+    if (anyStopIssued) {
+      Serial.printf("[CMD_AFTER_STOP] type=home dt_ms=%lu\n", millis() - lastStopTime);
+    }
     joystickActive = false;
+    anyStopIssued = false;
     int home[SERVO_COUNT];
     for (int i = 0; i < SERVO_COUNT; i++) {
+      stopIssued[i] = false;
       home[i] = static_cast<int>(JOINT_CONFIGS[i].safeStartupAngle);
     }
     setAllTargets(home);

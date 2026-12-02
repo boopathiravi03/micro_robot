@@ -41,10 +41,12 @@ class _JoystickScreenState extends State<JoystickScreen>
   DateTime? _lastPrimarySentAt;
   Timer? _joystickHeartbeatTimer;
   bool _joystickHeld = false;
+  int _joystickSessionEpoch = 0;
 
   Timer? _elbowHoldTimer;
   String? _activeElbowHold; // 'EXTEND' | 'BEND'
   int? _activeElbowPointer;
+  int _elbowSessionEpoch = 0;
   bool _togglingGripper = false;
 
   double speed = 50;
@@ -193,9 +195,13 @@ class _JoystickScreenState extends State<JoystickScreen>
     RobotProvider robot,
     Esp32Service esp32,
   ) async {
+    _joystickSessionEpoch++;
     _joystickHeld = false;
     _stopJoystickHeartbeat();
     _lastPrimarySentAt = null;
+    debugPrint(
+      '[JoystickScreen] Joystick released (epoch=$_joystickSessionEpoch)',
+    );
     if (mounted && (baseX != 0 || shoulderY != 0)) {
       setState(() {
         baseX = 0;
@@ -217,7 +223,11 @@ class _JoystickScreenState extends State<JoystickScreen>
 
     if (!esp32.connected) return;
 
+    debugPrint('[JoystickScreen] Sending STOP for J1, J2');
     final result = await esp32.stopMotors(const ['J1', 'J2']);
+    debugPrint(
+      '[JoystickScreen] STOP J1, J2 result: ok=${result.success} msg=${result.message}',
+    );
     if (result.success && !robot.emergencyStopped) {
       present.recordAcceptedCommand(const {
         'type': 'stop',
@@ -247,6 +257,13 @@ class _JoystickScreenState extends State<JoystickScreen>
     }
 
     final isNeutral = value == Offset.zero;
+    if (!isNeutral && !_joystickHeld) {
+      debugPrint(
+        '[JoystickScreen] Ignoring joystick movement after release: $value',
+      );
+      return;
+    }
+
     final now = DateTime.now();
     if (!isNeutral &&
         _lastPrimarySentAt != null &&
@@ -257,6 +274,7 @@ class _JoystickScreenState extends State<JoystickScreen>
     if (robot.emergencyStopped) return;
 
     _lastPrimarySentAt = now;
+    final epoch = _joystickSessionEpoch;
     final payload = _buildJoystickPayload(value);
 
     if (robot.isDemoMode) {
@@ -264,6 +282,9 @@ class _JoystickScreenState extends State<JoystickScreen>
       return;
     }
 
+    debugPrint(
+      '[JoystickScreen] Sending joystick movement (epoch=$epoch): x=${payload['x']} y=${payload['y']}',
+    );
     final result = await esp32.sendJoystickCommand(payload);
 
     if (result.success && !robot.emergencyStopped) {
@@ -318,11 +339,15 @@ class _JoystickScreenState extends State<JoystickScreen>
       return;
     }
 
-    if (robot.emergencyStopped) {
+    if (robot.emergencyStopped || _activeElbowHold == null) {
       _stopElbowHold();
       return;
     }
 
+    final epoch = _elbowSessionEpoch;
+    debugPrint(
+      '[JoystickScreen] Sending Elbow J3 movement (epoch=$epoch): $payload',
+    );
     final result = await esp32.sendElbowCommand(payload);
 
     if (result.success && !robot.emergencyStopped) {
@@ -378,6 +403,7 @@ class _JoystickScreenState extends State<JoystickScreen>
       return;
     }
     final wasActive = _elbowHoldTimer != null || _activeElbowHold != null;
+    _elbowSessionEpoch++;
     _elbowHoldTimer?.cancel();
     _elbowHoldTimer = null;
     _activeElbowPointer = null;
@@ -386,6 +412,9 @@ class _JoystickScreenState extends State<JoystickScreen>
     }
 
     if (!wasActive || !mounted) return;
+    debugPrint(
+      '[JoystickScreen] Elbow released (epoch=$_elbowSessionEpoch) -> stopping J3',
+    );
 
     final robot = context.read<RobotProvider>();
     final esp32 = context.read<Esp32Service>();
@@ -394,6 +423,9 @@ class _JoystickScreenState extends State<JoystickScreen>
     }
 
     final result = await esp32.stopMotor('J3');
+    debugPrint(
+      '[JoystickScreen] STOP J3 result: ok=${result.success} msg=${result.message}',
+    );
     if (!result.success &&
         result.errorCode != 'superseded_by_release' &&
         result.errorCode != 'cancelled' &&
