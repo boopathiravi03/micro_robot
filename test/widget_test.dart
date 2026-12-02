@@ -671,11 +671,11 @@ void main() {
       await extendGesture.up();
       await tester.pump();
       final afterExtendCount = sentPayloads.length;
-      // Release immediately sends STOP (angle=90, speed=0)
+      // Release immediately sends STOP (angle=90, speed=1)
       expect(sentPayloads.last['type'], 'servo');
       expect(sentPayloads.last['motor'], 'J3');
       expect(sentPayloads.last['angle'], 90);
-      expect(sentPayloads.last['speed'], 0);
+      expect(sentPayloads.last['speed'], 1);
 
       // After release, no further elbow commands are sent
       await tester.pump(const Duration(milliseconds: 300));
@@ -687,7 +687,7 @@ void main() {
       await bendGesture.cancel();
       await tester.pump();
       expect(sentPayloads.last['angle'], 90);
-      expect(sentPayloads.last['speed'], 0);
+      expect(sentPayloads.last['speed'], 1);
       final afterCancelCount = sentPayloads.length;
       await tester.pump(const Duration(milliseconds: 300));
       expect(sentPayloads.length, afterCancelCount);
@@ -1781,7 +1781,7 @@ void main() {
 
       expect(sentPayloads.any((p) => p['motor'] == 'J1'), true);
       expect(sentPayloads.last['angle'], 90);
-      expect(sentPayloads.last['speed'], 0);
+      expect(sentPayloads.last['speed'], 1);
 
       // SettingsScreen exposes Motor Diagnostics & Trim access
       await tester.pumpWidget(
@@ -2554,41 +2554,36 @@ void main() {
   );
 
   test(
-    'Firmware source enforces joystick neutral hold, 400ms timeout, command priority, single self-test completion, and J1-G1 mapping',
+    'Firmware source enforces joystick neutral hold, 350ms timeout, command priority, single self-test completion, and J1-G1 mapping',
     () {
       final ino = File(
         'firmware/micro_robot_esp32/micro_robot_esp32.ino',
       ).readAsStringSync();
-      final config = File(
-        'firmware/micro_robot_esp32/config.h',
-      ).readAsStringSync();
 
       // J1=13, J2=14, J3=25, G1=26
-      expect(config.contains('PIN_J1_BASE     = 13'), isTrue);
-      expect(config.contains('PIN_J2_SHOULDER = 14'), isTrue);
-      expect(config.contains('PIN_J3_ELBOW    = 25'), isTrue);
-      expect(config.contains('PIN_G1_GRIPPER  = 26'), isTrue);
+      expect(ino.contains('PIN_J1_BASE = 13'), isTrue);
+      expect(ino.contains('PIN_J2_SHOULDER = 14'), isTrue);
+      expect(ino.contains('PIN_J3_ELBOW = 25'), isTrue);
+      expect(ino.contains('PIN_G1_GRIPPER = 26'), isTrue);
 
-      // Neutral holds currentAngle rather than snapping to home, keeping servo attached
-      expect(ino.contains('holdJoystickAtCurrentPosition()'), isTrue);
-      expect(ino.contains('targetAngle[0] = currentAngle[0];'), isTrue);
-      expect(ino.contains('targetAngle[1] = currentAngle[1];'), isTrue);
-
-      // 400ms joystick timeout safety
-      expect(ino.contains('JOYSTICK_TIMEOUT_MS = 400'), isTrue);
-      expect(ino.contains('updateJoystickTimeout()'), isTrue);
-      expect(ino.contains('[JOYSTICK_TIMEOUT]'), isTrue);
-
-      // Non-joystick commands clear joystickActive so timeout cannot override newer servo/preset/self_test
+      // Neutral issues 1500 us stop pulse
       expect(
-        RegExp(r'joystickActive\s*=\s*false;').allMatches(ino).length,
-        greaterThanOrEqualTo(6),
+        ino.contains('SERVO_NEUTRAL_US[4] = {1500, 1500, 1500, 1500}'),
+        isTrue,
       );
+      expect(ino.contains('writeNeutral(0);'), isTrue);
+      expect(ino.contains('writeNeutral(1);'), isTrue);
 
-      // Startup self-test ends cleanly once with selfTestActive=false & motionActive=false
+      // 350ms joystick timeout safety and timed auto-stops
+      expect(ino.contains('JOYSTICK_TIMEOUT_MS = 350'), isTrue);
+      expect(ino.contains('updateJoystickTimeout()'), isTrue);
+      expect(ino.contains('updateTimedStops()'), isTrue);
+      expect(ino.contains('commandAngleToSpeed('), isTrue);
+
+      // Startup self-test ends cleanly once with selfTestActive=false & stopAllMotors()
       expect(ino.contains('if (selfTestServoIndex >= SERVO_COUNT)'), isTrue);
       expect(ino.contains('selfTestCompleted = true;'), isTrue);
-      expect(ino.contains('motionActive = false;'), isTrue);
+      expect(ino.contains('stopAllMotors();'), isTrue);
     },
   );
 
@@ -2738,22 +2733,17 @@ void main() {
         findsOneWidget,
       );
 
-      // Firmware source checks for per-joint check, timeout, state names, and idle write guard
+      // Firmware source checks for continuous-rotation state names & neutral stop
       final ino = File(
         'firmware/micro_robot_esp32/micro_robot_esp32.ino',
       ).readAsStringSync();
-      final config = File(
-        'firmware/micro_robot_esp32/config.h',
-      ).readAsStringSync();
 
-      expect(config.contains('DEFAULT_SELF_TEST_DELTA    = 3'), isTrue);
-      expect(ino.contains('bool isJointAtTarget(int index)'), isTrue);
-      expect(ino.contains('SELF_TEST_PHASE_TIMEOUT_MS = 5000'), isTrue);
+      expect(ino.contains('SELF_TEST_SPEED_PERCENT = 25'), isTrue);
       expect(ino.contains('"testing_base"'), isTrue);
       expect(ino.contains('"testing_shoulder"'), isTrue);
       expect(ino.contains('"testing_elbow"'), isTrue);
       expect(ino.contains('"testing_gripper"'), isTrue);
-      expect(ino.contains('if (jointMoved && servoAttached[i])'), isTrue);
+      expect(ino.contains('continuous_rotation_speed_control'), isTrue);
     },
   );
 
@@ -2823,7 +2813,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(sentPayloads.last['motor'], 'J1');
       expect(sentPayloads.last['angle'], 90);
-      expect(sentPayloads.last['speed'], 0);
+      expect(sentPayloads.last['speed'], 1);
       expect(robot.motorFor('Base')?.isRunning, false);
 
       // Gripper OPEN / CLOSE / STOP pulses

@@ -138,15 +138,22 @@ class _JoystickScreenState extends State<JoystickScreen>
   }
 
   Map<String, dynamic> _buildJoystickPayload(Offset value) {
-    final mappedX = double.parse(value.dx.toStringAsFixed(2));
-    final mappedY = double.parse(value.dy.toStringAsFixed(2));
+    final activeSpeed = speed.round().clamp(0, 100);
+    final isZeroSpeed = activeSpeed == 0;
+    final mappedX = isZeroSpeed
+        ? 0.0
+        : double.parse(value.dx.toStringAsFixed(2));
+    final mappedY = isZeroSpeed
+        ? 0.0
+        : double.parse(value.dy.toStringAsFixed(2));
     return <String, dynamic>{
       'type': 'joystick',
       'x': mappedX,
       'y': mappedY,
       'base': mappedX,
       'shoulder': mappedY,
-      'speed': speed.round(),
+      // Firmware requires speed in 1..100; x=0,y=0 triggers neutral stop.
+      'speed': isZeroSpeed ? 1 : activeSpeed,
     };
   }
 
@@ -280,7 +287,7 @@ class _JoystickScreenState extends State<JoystickScreen>
       'motor': 'J3',
       'servo': 'Elbow',
       'angle': motor.toLegacySpeedAngle(),
-      'speed': activeSpeed,
+      'speed': activeSpeed == 0 ? 1 : activeSpeed,
     };
 
     if (robot.isDemoMode) {

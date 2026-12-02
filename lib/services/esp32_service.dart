@@ -86,7 +86,10 @@ class ServoChannelStatus {
       direction: (json['direction'] as String? ?? 'stop').trim(),
       isRunning:
           (json['running'] as bool?) ?? (json['is_running'] as bool?) ?? false,
-      neutralPulseUs: (json['neutral_pulse_us'] as num?)?.toInt() ?? 1500,
+      neutralPulseUs:
+          (json['neutral_us'] as num?)?.toInt() ??
+          (json['neutral_pulse_us'] as num?)?.toInt() ??
+          1500,
     );
   }
 }
@@ -536,7 +539,8 @@ class Esp32Service extends ChangeNotifier {
       'motor': motorId,
       'servo': jointKey,
       'angle': motor.toLegacySpeedAngle(),
-      'speed': clampedSpeed,
+      // Firmware requires speed in 1..100; angle=90 commands neutral stop.
+      'speed': clampedSpeed == 0 ? 1 : clampedSpeed,
     });
   }
 
