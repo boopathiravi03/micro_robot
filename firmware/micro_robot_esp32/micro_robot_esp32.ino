@@ -535,6 +535,72 @@ void handleControl() {
     return;
   }
 
+  if (type == "stop") {
+    bool stopMask[SERVO_COUNT] = {false, false, false, false};
+
+    if (doc.containsKey("motors")) {
+      JsonArrayConst motors = doc["motors"].as<JsonArrayConst>();
+      if (motors.isNull() || motors.size() == 0) {
+        sendResult(400, false, "motors must be a non-empty array of motor IDs.", false, false);
+        return;
+      }
+      for (JsonVariantConst item : motors) {
+        String id = item.as<String>();
+        int idx = jointIndex(id);
+        if (idx < 0) {
+          sendResult(400, false, "Unknown motor in stop motors array.", false, false);
+          return;
+        }
+        stopMask[idx] = true;
+      }
+    } else if (doc.containsKey("motor") || doc.containsKey("actuator") || doc.containsKey("servo")) {
+      String id = doc["motor"] | "";
+      if (id.isEmpty()) id = doc["actuator"] | "";
+      if (id.isEmpty()) id = doc["servo"] | "";
+      int idx = jointIndex(id);
+      if (idx < 0) {
+        sendResult(400, false, "Unknown motor in stop request.", false, false);
+        return;
+      }
+      stopMask[idx] = true;
+    } else {
+      for (int i = 0; i < SERVO_COUNT; i++) {
+        stopMask[i] = true;
+      }
+    }
+
+    if (selfTestActive) {
+      selfTestActive = false;
+      selfTestState = "stopped";
+    }
+    if (stopMask[0] || stopMask[1]) {
+      joystickActive = false;
+    }
+
+    for (int i = 0; i < SERVO_COUNT; i++) {
+      if (stopMask[i]) {
+        targetAngle[i] = currentAngle[i];
+        attachServo(i);
+        if (servoAttached[i]) {
+          servos[i].write(currentAngle[i]);
+        }
+        Serial.printf(
+          "[STOP] %s GPIO %d holding current=%d attached=%s\n",
+          JOINT_CONFIGS[i].motorId,
+          JOINT_CONFIGS[i].gpioPin,
+          currentAngle[i],
+          servoAttached[i] ? "yes" : "no"
+        );
+      }
+    }
+
+    motionActive = !allAtTarget();
+    lastCommand = "stop";
+    lastCommandTime = millis();
+    sendResult(200, true, "Selected motors stopped and holding current angle", true, ENABLE_SERVO_OUTPUT);
+    return;
+  }
+
   if (type == "self_test") {
     if (selfTestActive) {
       sendResult(409, false, "Startup self-test is already running.", false, false);

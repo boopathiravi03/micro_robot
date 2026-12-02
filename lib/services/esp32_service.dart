@@ -337,7 +337,11 @@ class Esp32Service extends ChangeNotifier {
   Map<String, dynamic>? _pendingJoystickPayload;
   Completer<CommandResult>? _pendingJoystickCompleter;
   bool _joystickReleasePending = false;
-  int _joystickEpoch = 0;
+
+  bool _elbowInFlight = false;
+  Map<String, dynamic>? _pendingElbowPayload;
+  Completer<CommandResult>? _pendingElbowCompleter;
+  bool _elbowStopPending = false;
 
   String get baseUrl => 'http://$ipAddress';
 
@@ -598,16 +602,144 @@ class Esp32Service extends ChangeNotifier {
 
   void disconnect() {
     cancelPendingJoystickCommands();
+    cancelPendingElbowCommands();
     connected = false;
     errorMessage = null;
     unawaited(_unbindWifiNetworkIfAndroid());
     notifyListeners();
   }
 
+  /// Cancels any queued Elbow movement that has not yet been dispatched.
+  void cancelPendingElbowCommands() {
+    _pendingElbowPayload = null;
+    _elbowStopPending = false;
+    final completer = _pendingElbowCompleter;
+    _pendingElbowCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(
+        const CommandResult(
+          success: false,
+          accepted: false,
+          executed: false,
+          errorCode: 'cancelled',
+          message: 'Elbow command cancelled.',
+        ),
+      );
+    }
+  }
+
+  /// Stops a single motor (`{"type":"stop","motor":motorId}`).
+  /// For J3 Elbow, routes through the serialized Elbow queue so any in-flight
+  /// Elbow request finishes first and queued steps cannot override the stop.
+  Future<CommandResult> stopMotor(String motorId) async {
+    final payload = <String, dynamic>{'type': 'stop', 'motor': motorId};
+    debugPrint('[Esp32Service] STOP request: $payload');
+    final result = motorId.toUpperCase() == 'J3'
+        ? await sendElbowCommand(payload)
+        : await sendCommand(payload);
+    debugPrint(
+      '[Esp32Service] STOP response ($motorId): ok=${result.success} msg=${result.message}',
+    );
+    return result;
+  }
+
+  /// Stops a list of motors (`{"type":"stop","motors":motorIds}`).
+  /// For J1/J2, routes through the serialized joystick queue so any in-flight
+  /// joystick request finishes first and queued movements cannot override stop.
+  Future<CommandResult> stopMotors(List<String> motorIds) async {
+    final payload = <String, dynamic>{'type': 'stop', 'motors': motorIds};
+    debugPrint('[Esp32Service] STOP request: $payload');
+    final isJoystickMotors = motorIds.any(
+      (id) => id.toUpperCase() == 'J1' || id.toUpperCase() == 'J2',
+    );
+    final result = isJoystickMotors
+        ? await sendJoystickCommand(payload)
+        : await sendCommand(payload);
+    debugPrint(
+      '[Esp32Service] STOP response ($motorIds): ok=${result.success} msg=${result.message}',
+    );
+    return result;
+  }
+
+  /// Serialized single-flight queue for J3 Elbow hold commands and J3 STOP.
+  Future<CommandResult> sendElbowCommand(Map<String, dynamic> payload) {
+    if (!connected) {
+      return Future.value(
+        const CommandResult(
+          success: false,
+          accepted: false,
+          executed: false,
+          errorCode: 'not_connected',
+          message: 'ESP32 is not connected.',
+        ),
+      );
+    }
+
+    final isStop = payload['type'] == 'stop';
+    if (isStop) {
+      final oldCompleter = _pendingElbowCompleter;
+      if (oldCompleter != null && !oldCompleter.isCompleted) {
+        oldCompleter.complete(
+          const CommandResult(
+            success: false,
+            accepted: false,
+            executed: false,
+            errorCode: 'superseded_by_release',
+            message: 'Elbow movement superseded by stop.',
+          ),
+        );
+      }
+      _pendingElbowPayload = Map<String, dynamic>.from(payload);
+      _pendingElbowCompleter = Completer<CommandResult>();
+      _elbowStopPending = true;
+    } else {
+      if (_elbowStopPending) {
+        return Future.value(
+          const CommandResult(
+            success: false,
+            accepted: false,
+            executed: false,
+            errorCode: 'superseded_by_release',
+            message: 'Elbow movement ignored while stop is pending.',
+          ),
+        );
+      }
+      _pendingElbowPayload = Map<String, dynamic>.from(payload);
+      _pendingElbowCompleter ??= Completer<CommandResult>();
+    }
+
+    final future = _pendingElbowCompleter!.future;
+    if (!_elbowInFlight) {
+      unawaited(_drainElbowQueue());
+    }
+    return future;
+  }
+
+  Future<void> _drainElbowQueue() async {
+    if (_elbowInFlight) return;
+    _elbowInFlight = true;
+    try {
+      while (_pendingElbowPayload != null && connected) {
+        final payload = _pendingElbowPayload!;
+        final completer = _pendingElbowCompleter;
+
+        _pendingElbowPayload = null;
+        _pendingElbowCompleter = null;
+        _elbowStopPending = false;
+
+        final result = await sendCommand(payload);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(result);
+        }
+      }
+    } finally {
+      _elbowInFlight = false;
+    }
+  }
+
   /// Cancels any queued non-neutral joystick movement that has not yet been
   /// dispatched to the ESP32 (used on Emergency Stop, disconnect, or release).
   void cancelPendingJoystickCommands() {
-    _joystickEpoch++;
     _pendingJoystickPayload = null;
     _joystickReleasePending = false;
     final completer = _pendingJoystickCompleter;
@@ -644,10 +776,10 @@ class Esp32Service extends ChangeNotifier {
 
     final x = (payload['x'] as num?)?.toDouble() ?? 0.0;
     final y = (payload['y'] as num?)?.toDouble() ?? 0.0;
-    final isRelease = x.abs() < 0.001 && y.abs() < 0.001;
+    final isRelease =
+        payload['type'] == 'stop' || (x.abs() < 0.001 && y.abs() < 0.001);
 
     if (isRelease) {
-      _joystickEpoch++;
       final oldCompleter = _pendingJoystickCompleter;
       if (oldCompleter != null && !oldCompleter.isCompleted) {
         oldCompleter.complete(
@@ -693,8 +825,6 @@ class Esp32Service extends ChangeNotifier {
       while (_pendingJoystickPayload != null && connected) {
         final payload = _pendingJoystickPayload!;
         final completer = _pendingJoystickCompleter;
-        final isRelease = _joystickReleasePending;
-        final epoch = _joystickEpoch;
 
         _pendingJoystickPayload = null;
         _pendingJoystickCompleter = null;
@@ -702,19 +832,7 @@ class Esp32Service extends ChangeNotifier {
 
         final result = await sendCommand(payload);
         if (completer != null && !completer.isCompleted) {
-          if (!isRelease && epoch != _joystickEpoch) {
-            completer.complete(
-              const CommandResult(
-                success: false,
-                accepted: false,
-                executed: false,
-                errorCode: 'superseded_by_release',
-                message: 'Joystick movement superseded by release.',
-              ),
-            );
-          } else {
-            completer.complete(result);
-          }
+          completer.complete(result);
         }
       }
     } finally {
@@ -726,6 +844,7 @@ class Esp32Service extends ChangeNotifier {
     final type = (command['type'] as String? ?? '').toLowerCase();
     if (type == 'emergency_stop' || type == 'estop') {
       cancelPendingJoystickCommands();
+      cancelPendingElbowCommands();
     }
     if (!connected) {
       return const CommandResult(

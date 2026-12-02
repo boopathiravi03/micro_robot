@@ -202,7 +202,33 @@ class _JoystickScreenState extends State<JoystickScreen>
         shoulderY = 0;
       });
     }
-    await _sendPrimaryJoystickCommand(robot, esp32, Offset.zero);
+
+    final present = context.read<PresentService>();
+    if (!robot.canUseJoystick ||
+        robot.emergencyStopped ||
+        present.isExecuting) {
+      return;
+    }
+
+    if (robot.isDemoMode) {
+      present.recordAcceptedCommand(_buildJoystickPayload(Offset.zero));
+      return;
+    }
+
+    if (!esp32.connected) return;
+
+    final result = await esp32.stopMotors(const ['J1', 'J2']);
+    if (result.success && !robot.emergencyStopped) {
+      present.recordAcceptedCommand(const {
+        'type': 'stop',
+        'motors': ['J1', 'J2'],
+      });
+    } else if (!result.success &&
+        result.errorCode != 'superseded_by_release' &&
+        result.errorCode != 'cancelled' &&
+        mounted) {
+      showCommandFeedback(context, result);
+    }
   }
 
   Future<void> _sendPrimaryJoystickCommand(
@@ -297,12 +323,15 @@ class _JoystickScreenState extends State<JoystickScreen>
       return;
     }
 
-    final result = await esp32.sendCommand(payload);
+    final result = await esp32.sendElbowCommand(payload);
 
     if (result.success && !robot.emergencyStopped) {
       robot.updateAngle('Elbow', nextAngle);
       present.recordAcceptedCommand(payload);
-    } else if (!result.success && mounted) {
+    } else if (!result.success &&
+        result.errorCode != 'superseded_by_release' &&
+        result.errorCode != 'cancelled' &&
+        mounted) {
       _stopElbowHold();
       showCommandFeedback(context, result);
     }
@@ -342,17 +371,34 @@ class _JoystickScreenState extends State<JoystickScreen>
     });
   }
 
-  void _stopElbowHold([int? pointer]) {
+  Future<void> _stopElbowHold([int? pointer]) async {
     if (pointer != null &&
         _activeElbowPointer != null &&
         _activeElbowPointer != pointer) {
       return;
     }
+    final wasActive = _elbowHoldTimer != null || _activeElbowHold != null;
     _elbowHoldTimer?.cancel();
     _elbowHoldTimer = null;
     _activeElbowPointer = null;
     if (mounted && _activeElbowHold != null) {
       setState(() => _activeElbowHold = null);
+    }
+
+    if (!wasActive || !mounted) return;
+
+    final robot = context.read<RobotProvider>();
+    final esp32 = context.read<Esp32Service>();
+    if (robot.isDemoMode || !esp32.connected || robot.emergencyStopped) {
+      return;
+    }
+
+    final result = await esp32.stopMotor('J3');
+    if (!result.success &&
+        result.errorCode != 'superseded_by_release' &&
+        result.errorCode != 'cancelled' &&
+        mounted) {
+      showCommandFeedback(context, result);
     }
   }
 
@@ -492,6 +538,7 @@ class _JoystickScreenState extends State<JoystickScreen>
     _joystickHeld = false;
     _stopJoystickHeartbeat();
     esp32.cancelPendingJoystickCommands();
+    esp32.cancelPendingElbowCommands();
     final present = context.read<PresentService>();
     if (present.isExecuting) {
       present.stopExecution();

@@ -615,9 +615,8 @@ void main() {
       await g.moveBy(const Offset(5, -5));
       await g.up();
       await tester.pump();
-      expect(sentPayloads.last['type'], 'joystick');
-      expect(sentPayloads.last['x'], 0.0);
-      expect(sentPayloads.last['y'], 0.0);
+      expect(sentPayloads.last['type'], 'stop');
+      expect(sentPayloads.last['motors'], ['J1', 'J2']);
 
       // Elbow EXTEND & BEND arrow buttons (J3): press, hold, release, cancel, and calibrated limits
       expect(extendBtn, findsOneWidget);
@@ -627,23 +626,33 @@ void main() {
         tester.getCenter(extendBtn),
       );
       await tester.pump(const Duration(milliseconds: 260));
+      expect(
+        sentPayloads.any(
+          (p) =>
+              p['type'] == 'servo' &&
+              p['motor'] == 'J3' &&
+              p['servo'] == 'Elbow' &&
+              (p['angle'] as num) > 90,
+        ),
+        true,
+      );
       await extendGesture.up();
       await tester.pump();
       final afterExtendCount = sentPayloads.length;
-      expect(sentPayloads.last['type'], 'servo');
+      expect(sentPayloads.last['type'], 'stop');
       expect(sentPayloads.last['motor'], 'J3');
-      expect(sentPayloads.last['servo'], 'Elbow');
-      expect((sentPayloads.last['angle'] as num) > 90, true);
 
       // After release, no further elbow commands are sent
       await tester.pump(const Duration(milliseconds: 300));
       expect(sentPayloads.length, afterExtendCount);
 
-      // Pointer cancellation also stops movement updates
+      // Pointer cancellation also stops movement updates and sends stop for J3
       final bendGesture = await tester.startGesture(tester.getCenter(bendBtn));
       await tester.pump(const Duration(milliseconds: 260));
       await bendGesture.cancel();
       await tester.pump();
+      expect(sentPayloads.last['type'], 'stop');
+      expect(sentPayloads.last['motor'], 'J3');
       final afterCancelCount = sentPayloads.length;
       await tester.pump(const Duration(milliseconds: 300));
       expect(sentPayloads.length, afterCancelCount);
@@ -2269,7 +2278,8 @@ void main() {
       await g.up();
       await tester.pumpAndSettle();
       expect(sentPayloads.any((p) => p['type'] == 'joystick'), isTrue);
-      expect(sentPayloads.last['x'], 0.0); // Neutral command sent on release
+      expect(sentPayloads.last['type'], 'stop');
+      expect(sentPayloads.last['motors'], ['J1', 'J2']);
 
       sentPayloads.clear();
       await tester.tap(find.byKey(const ValueKey('gripper_toggle_button')));
@@ -2469,16 +2479,16 @@ void main() {
           .length;
       expect(nonZeroCount, greaterThanOrEqualTo(2));
 
-      // Release -> neutral sent immediately, and NO further heartbeats after release
+      // Release -> stop sent immediately for J1/J2, and NO further heartbeats after release
       await holdGesture.up();
       await tester.pump();
-      expect(sentPayloads.last['x'], 0.0);
-      expect(sentPayloads.last['y'], 0.0);
+      expect(sentPayloads.last['type'], 'stop');
+      expect(sentPayloads.last['motors'], ['J1', 'J2']);
       final countAfterRelease = sentPayloads.length;
       await tester.pump(const Duration(milliseconds: 400));
       expect(sentPayloads.length, countAfterRelease);
 
-      // Pointer cancellation also sends neutral and stops heartbeat
+      // Pointer cancellation also sends stop and stops heartbeat
       sentPayloads.clear();
       final cancelGesture = await tester.startGesture(
         tester.getCenter(joystickFinder) + const Offset(30, 0),
@@ -2486,12 +2496,13 @@ void main() {
       await tester.pump();
       await cancelGesture.cancel();
       await tester.pump();
-      expect(sentPayloads.last['x'], 0.0);
+      expect(sentPayloads.last['type'], 'stop');
+      expect(sentPayloads.last['motors'], ['J1', 'J2']);
       final countAfterCancel = sentPayloads.length;
       await tester.pump(const Duration(milliseconds: 300));
       expect(sentPayloads.length, countAfterCancel);
 
-      // App backgrounding cancels joystick movement and sends neutral
+      // App backgrounding cancels joystick movement and sends stop
       sentPayloads.clear();
       final bgGesture = await tester.startGesture(
         tester.getCenter(joystickFinder) + const Offset(25, 10),
@@ -2499,7 +2510,8 @@ void main() {
       await tester.pump();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
-      expect(sentPayloads.last['x'], 0.0);
+      expect(sentPayloads.last['type'], 'stop');
+      expect(sentPayloads.last['motors'], ['J1', 'J2']);
       final countAfterBg = sentPayloads.length;
       await tester.pump(const Duration(milliseconds: 300));
       expect(sentPayloads.length, countAfterBg);
@@ -2724,6 +2736,158 @@ void main() {
       expect(ino.contains('"testing_elbow"'), isTrue);
       expect(ino.contains('"testing_gripper"'), isTrue);
       expect(ino.contains('if (jointMoved && servoAttached[i])'), isTrue);
+      expect(ino.contains('if (type == "stop")'), isTrue);
+      expect(ino.contains('doc.containsKey("motors")'), isTrue);
+      expect(ino.contains('targetAngle[i] = currentAngle[i];'), isTrue);
+    },
+  );
+
+  test(
+    'Dedicated STOP API: in-flight Elbow commands cannot override stop',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final sentPayloads = <Map<String, dynamic>>[];
+      final gates = <Completer<http.Response>>[];
+
+      final client = MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/status') {
+          return http.Response(
+            jsonEncode({
+              'online': true,
+              'device': 'Micro Robot',
+              'ip': '192.168.4.1',
+              'servo_count': 4,
+              'hardware_connected': false,
+              'servo_output_enabled': true,
+              'emergency_stop': false,
+            }),
+            200,
+          );
+        }
+        sentPayloads.add(jsonDecode(request.body) as Map<String, dynamic>);
+        final gate = Completer<http.Response>();
+        gates.add(gate);
+        return gate.future;
+      });
+
+      final esp32 = Esp32Service(client: client);
+      await esp32.connect();
+
+      // In-flight Elbow movement cannot be overtaken by queued step, and stop executes last
+      final elbow1 = esp32.sendElbowCommand({
+        'type': 'servo',
+        'motor': 'J3',
+        'angle': 100,
+        'speed': 50,
+      });
+      await Future<void>.delayed(Duration.zero);
+      final elbow2 = esp32.sendElbowCommand({
+        'type': 'servo',
+        'motor': 'J3',
+        'angle': 110,
+        'speed': 50,
+      });
+      final stopJ3 = esp32.stopMotor('J3');
+
+      gates[0].complete(
+        http.Response(
+          jsonEncode({'ok': true, 'accepted': true, 'executed': true}),
+          200,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(sentPayloads.length, 2);
+      expect(sentPayloads.last['type'], 'stop');
+      expect(sentPayloads.last['motor'], 'J3');
+
+      gates[1].complete(
+        http.Response(
+          jsonEncode({'ok': true, 'accepted': true, 'executed': true}),
+          200,
+        ),
+      );
+      expect((await elbow2).errorCode, 'superseded_by_release');
+      expect((await stopJ3).success, isTrue);
+      expect((await elbow1).success, isTrue);
+    },
+  );
+
+  testWidgets(
+    'Dedicated STOP API: failed stop shows feedback and Demo Mode sends no HTTP stops',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final sentPayloads = <Map<String, dynamic>>[];
+      bool failNextStop = false;
+
+      final client = MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/status') {
+          return http.Response(
+            jsonEncode({
+              'online': true,
+              'device': 'Micro Robot',
+              'ip': '192.168.4.1',
+              'servo_count': 4,
+              'hardware_connected': false,
+              'servo_output_enabled': true,
+              'emergency_stop': false,
+            }),
+            200,
+          );
+        }
+        final decoded = jsonDecode(request.body) as Map<String, dynamic>;
+        sentPayloads.add(decoded);
+        if (failNextStop && decoded['type'] == 'stop') {
+          return http.Response(
+            jsonEncode({'ok': false, 'message': 'Stop failed on ESP32'}),
+            400,
+          );
+        }
+        return http.Response(
+          jsonEncode({'ok': true, 'accepted': true, 'executed': true}),
+          200,
+        );
+      });
+
+      final esp32 = Esp32Service(client: client);
+      await esp32.connect();
+
+      // 1. Demo Mode sends zero HTTP stop requests on joystick/elbow release
+      sentPayloads.clear();
+      final robot = RobotProvider(); // defaults to Demo Mode
+      final present = PresentService();
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: JoystickScreen(onExit: () {})),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final joystickFinder = find.byKey(const ValueKey('joystick_primary'));
+      final demoGesture = await tester.startGesture(
+        tester.getCenter(joystickFinder) + const Offset(30, -20),
+      );
+      await tester.pump();
+      await demoGesture.up();
+      await tester.pump();
+      expect(sentPayloads, isEmpty);
+
+      // 2. Failed stop request in Manual Mode surfaces error feedback
+      await robot.setMode(RobotMode.manual);
+      await tester.pump();
+      failNextStop = true;
+      final manualGesture = await tester.startGesture(
+        tester.getCenter(joystickFinder) + const Offset(30, -20),
+      );
+      await tester.pump();
+      await manualGesture.up();
+      await tester.pumpAndSettle();
+      expect(find.text('Stop failed on ESP32'), findsOneWidget);
     },
   );
 }

@@ -18,6 +18,7 @@ class CustomJoystick extends StatefulWidget {
 
 class _CustomJoystickState extends State<CustomJoystick> {
   Offset position = Offset.zero;
+  bool _isDragging = false;
 
   @override
   void didUpdateWidget(covariant CustomJoystick oldWidget) {
@@ -25,11 +26,13 @@ class _CustomJoystickState extends State<CustomJoystick> {
 
     if (!widget.enabled) {
       position = Offset.zero;
+      _isDragging = false;
     }
   }
 
   void updatePosition(Offset local, Size size) {
     if (!widget.enabled) return;
+    _isDragging = true;
 
     final center = Offset(size.width / 2, size.height / 2);
     final radius = size.shortestSide * 0.35;
@@ -51,6 +54,8 @@ class _CustomJoystickState extends State<CustomJoystick> {
   }
 
   void reset() {
+    if (!_isDragging && position == Offset.zero) return;
+    _isDragging = false;
     setState(() => position = Offset.zero);
     widget.onChanged(Offset.zero);
     widget.onReleased?.call();
