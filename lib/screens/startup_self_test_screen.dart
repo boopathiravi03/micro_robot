@@ -144,7 +144,7 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
       _statusMessage = 'Sending sequential self-test command...';
     });
 
-    final startRes = await esp32.startSelfTest(delta: 3, dwellMs: 250);
+    final startRes = await esp32.startSelfTest(dwellMs: 250);
     if (!mounted) return;
 
     if (!startRes.success) {

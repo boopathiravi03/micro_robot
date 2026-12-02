@@ -273,6 +273,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
               jointKey: step.jointKey,
               direction: step.direction,
               speedPercent: step.speedPercent,
+              durationMs: step.durationMs,
             );
             if (!res.success || robot.emergencyStopped) {
               if (context.mounted) showCommandFeedback(context, res);

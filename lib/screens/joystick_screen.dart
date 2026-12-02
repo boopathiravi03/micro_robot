@@ -152,8 +152,7 @@ class _JoystickScreenState extends State<JoystickScreen>
       'y': mappedY,
       'base': mappedX,
       'shoulder': mappedY,
-      // Firmware requires speed in 1..100; x=0,y=0 triggers neutral stop.
-      'speed': isZeroSpeed ? 1 : activeSpeed,
+      'speed': activeSpeed,
     };
   }
 
@@ -287,7 +286,7 @@ class _JoystickScreenState extends State<JoystickScreen>
       'motor': 'J3',
       'servo': 'Elbow',
       'angle': motor.toLegacySpeedAngle(),
-      'speed': activeSpeed == 0 ? 1 : activeSpeed,
+      'speed': activeSpeed,
     };
 
     if (robot.isDemoMode) {

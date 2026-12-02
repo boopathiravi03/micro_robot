@@ -671,11 +671,11 @@ void main() {
       await extendGesture.up();
       await tester.pump();
       final afterExtendCount = sentPayloads.length;
-      // Release immediately sends STOP (angle=90, speed=1)
+      // Release immediately sends STOP (angle=90, speed=0)
       expect(sentPayloads.last['type'], 'servo');
       expect(sentPayloads.last['motor'], 'J3');
       expect(sentPayloads.last['angle'], 90);
-      expect(sentPayloads.last['speed'], 1);
+      expect(sentPayloads.last['speed'], 0);
 
       // After release, no further elbow commands are sent
       await tester.pump(const Duration(milliseconds: 300));
@@ -687,7 +687,7 @@ void main() {
       await bendGesture.cancel();
       await tester.pump();
       expect(sentPayloads.last['angle'], 90);
-      expect(sentPayloads.last['speed'], 1);
+      expect(sentPayloads.last['speed'], 0);
       final afterCancelCount = sentPayloads.length;
       await tester.pump(const Duration(milliseconds: 300));
       expect(sentPayloads.length, afterCancelCount);
@@ -1780,8 +1780,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(sentPayloads.any((p) => p['motor'] == 'J1'), true);
+      expect(sentPayloads.any((p) => p['duration_ms'] == 250), true);
       expect(sentPayloads.last['angle'], 90);
-      expect(sentPayloads.last['speed'], 1);
+      expect(sentPayloads.last['speed'], 0);
 
       // SettingsScreen exposes Motor Diagnostics & Trim access
       await tester.pumpWidget(
@@ -1993,11 +1994,7 @@ void main() {
 
       await tester.pump(); // postFrameCallback starts sequence
       await tester.pump(const Duration(milliseconds: 350));
-      expect(selfTestPayload, {
-        'type': 'self_test',
-        'delta': 3,
-        'dwell_ms': 250,
-      });
+      expect(selfTestPayload, {'type': 'self_test', 'dwell_ms': 250});
       expect(find.text('MICRO ROBOT INITIALIZATION'), findsOneWidget);
       expect(find.textContaining('Motor physically verified'), findsNothing);
 
@@ -2584,6 +2581,11 @@ void main() {
       expect(ino.contains('if (selfTestServoIndex >= SERVO_COUNT)'), isTrue);
       expect(ino.contains('selfTestCompleted = true;'), isTrue);
       expect(ino.contains('stopAllMotors();'), isTrue);
+      expect(ino.contains('channel["direction"]'), isTrue);
+      expect(ino.contains('channel["running"]'), isTrue);
+      expect(ino.contains('channel["neutral_pulse_us"]'), isTrue);
+      expect(ino.contains('doc["duration_ms"]'), isTrue);
+      expect(ino.contains('if (speedLimit == 0 || angle == 90)'), isTrue);
     },
   );
 
@@ -2765,6 +2767,17 @@ void main() {
               'hardware_connected': false,
               'servo_output_enabled': true,
               'emergency_stop': false,
+              'servo_channels': [
+                {
+                  'id': 'J1',
+                  'gpio': 13,
+                  'speed_percent': 25,
+                  'direction': 'clockwise',
+                  'running': true,
+                  'neutral_pulse_us': 1502,
+                  'attached': true,
+                },
+              ],
             }),
             200,
           );
@@ -2783,6 +2796,10 @@ void main() {
       final present = PresentService();
 
       expect(esp32.lastStatus?.servoMode, 'continuous_360');
+      expect(esp32.servoChannels.first.direction, 'clockwise');
+      expect(esp32.servoChannels.first.isRunning, true);
+      expect(esp32.servoChannels.first.speedPercent, 25);
+      expect(esp32.servoChannels.first.neutralPulseUs, 1502);
       expect(robot.speedLimitPercent, 35.0);
 
       // ServoScreen: timed start automatically sends STOP after duration, and no angle sliders exist
@@ -2807,13 +2824,14 @@ void main() {
       expect(sentPayloads.last['motor'], 'J1');
       expect((sentPayloads.last['angle'] as num) > 90, true);
       expect(sentPayloads.last['speed'], 35);
+      expect(sentPayloads.last['duration_ms'], 350);
       expect(robot.motorFor('Base')?.isRunning, true);
 
       // Wait for default 350ms timed auto-stop
       await tester.pump(const Duration(milliseconds: 400));
       expect(sentPayloads.last['motor'], 'J1');
       expect(sentPayloads.last['angle'], 90);
-      expect(sentPayloads.last['speed'], 1);
+      expect(sentPayloads.last['speed'], 0);
       expect(robot.motorFor('Base')?.isRunning, false);
 
       // Gripper OPEN / CLOSE / STOP pulses

@@ -97,6 +97,7 @@ class _ServoScreenState extends State<ServoScreen> {
         jointKey: joint.key,
         direction: dir,
         speedPercent: speed,
+        durationMs: durationMs,
       );
       if (!mounted) return;
       if (!result.success) {

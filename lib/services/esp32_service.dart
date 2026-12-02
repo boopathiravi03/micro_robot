@@ -498,15 +498,8 @@ class Esp32Service extends ChangeNotifier {
   }
 
   /// Sends the sequential ESP32 startup self-test command.
-  Future<CommandResult> startSelfTest({
-    int delta = 3,
-    int dwellMs = 250,
-  }) async {
-    return sendCommand({
-      'type': 'self_test',
-      'delta': delta,
-      'dwell_ms': dwellMs,
-    });
+  Future<CommandResult> startSelfTest({int dwellMs = 250}) async {
+    return sendCommand({'type': 'self_test', 'dwell_ms': dwellMs});
   }
 
   /// Sends a neutral stop command for all motors (`type: home` in firmware).
@@ -515,13 +508,15 @@ class Esp32Service extends ChangeNotifier {
     return sendCommand({'type': 'home'});
   }
 
-  /// Sends a continuous-rotation speed & direction command using the firmware's
-  /// legacy `angle` speed-direction encoding (90 = stop, >90 = CW, <90 = CCW).
+  /// Sends a continuous-rotation speed, direction & timed duration command
+  /// using the firmware's legacy `angle` speed-direction encoding (90 = stop,
+  /// >90 = CW, <90 = CCW). `speed: 0` is sent for explicit STOP.
   Future<CommandResult> sendMotorSpeedCommand({
     required String motorId,
     required String jointKey,
     required MotorDirection direction,
     required int speedPercent,
+    int durationMs = 350,
   }) {
     final clampedSpeed = direction == MotorDirection.stop
         ? 0
@@ -539,8 +534,8 @@ class Esp32Service extends ChangeNotifier {
       'motor': motorId,
       'servo': jointKey,
       'angle': motor.toLegacySpeedAngle(),
-      // Firmware requires speed in 1..100; angle=90 commands neutral stop.
-      'speed': clampedSpeed == 0 ? 1 : clampedSpeed,
+      'speed': clampedSpeed,
+      'duration_ms': durationMs.clamp(50, 2000),
     });
   }
 

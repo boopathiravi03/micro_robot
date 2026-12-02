@@ -433,6 +433,11 @@ void handleStatus() {
     channel["current_angle"] = currentAngle[i];
     channel["target_angle"] = targetAngle[i];
     channel["speed_percent"] = currentSpeedPercent[i];
+    channel["direction"] = currentSpeedPercent[i] > 0
+        ? "clockwise"
+        : (currentSpeedPercent[i] < 0 ? "counter_clockwise" : "stop");
+    channel["running"] = (currentSpeedPercent[i] != 0);
+    channel["neutral_pulse_us"] = SERVO_NEUTRAL_US[i];
     channel["neutral_us"] = SERVO_NEUTRAL_US[i];
     channel["attached"] = servoAttached[i];
     channel["verified"] = false;
@@ -541,12 +546,12 @@ void handleControl() {
     }
 
     int speed = doc["speed"] | 50;
-    if (speed < 1 || speed > 100) {
-      sendResult(400, false, "Speed must be between 1 and 100.", false, false);
+    if (speed < 0 || speed > 100) {
+      sendResult(400, false, "Speed must be between 0 and 100.", false, false);
       return;
     }
 
-    if (fabs(rawX) < 5.0f && fabs(rawY) < 5.0f) {
+    if (speed == 0 || (fabs(rawX) < 5.0f && fabs(rawY) < 5.0f)) {
       writeNeutral(0);
       writeNeutral(1);
       joystickActive = false;
@@ -586,14 +591,28 @@ void handleControl() {
     }
 
     int speedLimit = doc["speed"] | 50;
-    if (speedLimit < 1 || speedLimit > 100) {
-      sendResult(400, false, "Speed must be between 1 and 100.", false, false);
+    if (speedLimit < 0 || speedLimit > 100) {
+      sendResult(400, false, "Speed must be between 0 and 100.", false, false);
+      return;
+    }
+
+    int durationMs = doc["duration_ms"] | static_cast<int>(COMMAND_PULSE_MS);
+    if (durationMs < 50 || durationMs > 2000) {
+      sendResult(400, false, "duration_ms must be between 50 and 2000.", false, false);
       return;
     }
 
     joystickActive = false;
+    if (speedLimit == 0 || angle == 90) {
+      writeNeutral(index);
+      lastCommand = String("servo:") + JOINT_CONFIGS[index].motorId + ":stop";
+      lastCommandTime = millis();
+      sendResult(200, true, "Motor stopped with neutral pulse.", true, true);
+      return;
+    }
+
     int signedSpeed = commandAngleToSpeed(angle, speedLimit);
-    setMotorSpeed(index, signedSpeed, COMMAND_PULSE_MS);
+    setMotorSpeed(index, signedSpeed, static_cast<unsigned long>(durationMs));
     lastCommand = String("servo:") + JOINT_CONFIGS[index].motorId;
     lastCommandTime = millis();
     sendResult(200, true,
