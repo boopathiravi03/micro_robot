@@ -2890,4 +2890,105 @@ void main() {
       expect(find.text('Stop failed on ESP32'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'Screen navigation and Elbow Bend release immediately stop active J1, J2, and J3 movement',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final sentPayloads = <Map<String, dynamic>>[];
+
+      final client = MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/status') {
+          return http.Response(
+            jsonEncode({
+              'online': true,
+              'device': 'Micro Robot',
+              'ip': '192.168.4.1',
+              'servo_count': 4,
+              'hardware_connected': false,
+              'servo_output_enabled': true,
+              'emergency_stop': false,
+            }),
+            200,
+          );
+        }
+        sentPayloads.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response(
+          jsonEncode({'ok': true, 'accepted': true, 'executed': true}),
+          200,
+        );
+      });
+
+      final robot = RobotProvider();
+      await robot.setMode(RobotMode.manual);
+      final esp32 = Esp32Service(client: client);
+      await esp32.connect();
+      final present = PresentService();
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: robot),
+            ChangeNotifierProvider.value(value: esp32),
+            ChangeNotifierProvider.value(value: present),
+          ],
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => Scaffold(
+                        body: JoystickScreen(
+                          onExit: () => Navigator.of(context).pop(),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('OPEN CONTROL'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('OPEN CONTROL'));
+      await tester.pumpAndSettle();
+
+      // 1. Hold Elbow BEND and release (up) -> sends stop for J3
+      final bendBtn = find.byKey(const ValueKey('elbow_bend_button'));
+      final bendGesture = await tester.startGesture(tester.getCenter(bendBtn));
+      await tester.pump(const Duration(milliseconds: 180));
+      await bendGesture.up();
+      await tester.pump();
+      expect(sentPayloads.last['type'], 'stop');
+      expect(sentPayloads.last['motor'], 'J3');
+
+      // 2. Hold joystick and navigate away -> deactivate cancels heartbeat and stops J1/J2
+      sentPayloads.clear();
+      final joystickFinder = find.byKey(const ValueKey('joystick_primary'));
+      final navGesture = await tester.startGesture(
+        tester.getCenter(joystickFinder) + const Offset(30, -20),
+      );
+      await tester.pump();
+
+      // Pop route while joystick is still held
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      navigator.pop();
+      await tester.pumpAndSettle();
+
+      expect(
+        sentPayloads.any(
+          (p) =>
+              p['type'] == 'stop' &&
+              p['motors'] is List &&
+              (p['motors'] as List).contains('J1') &&
+              (p['motors'] as List).contains('J2'),
+        ),
+        isTrue,
+      );
+      await navGesture.up();
+    },
+  );
 }
