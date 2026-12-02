@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 import '../models/servo_model.dart';
 import '../providers/robot_provider.dart';
 import '../services/esp32_service.dart';
-import '../widgets/servo_slider.dart';
 
 const Color diagPanel = Color(0xFF151F30);
 const Color diagBlue = Color(0xFF38BDF8);
@@ -85,21 +84,19 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     ];
 
     final jointEntries = [
-      ('4. J1 Base channel (SG90 · GPIO 13)', 'Base'),
-      ('5. J2 Shoulder channel (SG90 · GPIO 14)', 'Shoulder'),
-      ('6. J3 Elbow channel (SG90 · GPIO 25)', 'Elbow'),
-      ('7. G1 Gripper channel (SG90 · GPIO 26)', 'Gripper'),
+      ('4. J1 Base channel (360° Continuous · GPIO 13)', 'Base'),
+      ('5. J2 Shoulder channel (360° Continuous · GPIO 14)', 'Shoulder'),
+      ('6. J3 Elbow channel (360° Continuous · GPIO 25)', 'Elbow'),
+      ('7. G1 Gripper channel (360° Continuous · GPIO 26)', 'Gripper'),
     ];
 
     for (final entry in jointEntries) {
       final profile = robot.profileFor(entry.$2)!;
-      final calibrated = profile.isCalibrated;
-      final status = !wifiConnected || !calibrated
+      final status = !wifiConnected
           ? DiagnosticStatus.warning
           : DiagnosticStatus.pass;
-      final detail = calibrated
-          ? 'Actuator ${profile.motorId} calibrated (${profile.minLimit.round()}°–${profile.maxLimit.round()}°). ${wifiConnected ? "Channel ready." : "ESP32 offline."}'
-          : 'Actuator ${profile.motorId} configured (${profile.servoType}), physical calibration not verified.';
+      final detail =
+          'Actuator ${profile.motorId} (${profile.servoType}, GPIO ${profile.gpioPin}) · Neutral ${profile.neutralPulseMicroseconds}µs · Max speed ${profile.maxSpeedPercent.round()}%. ${wifiConnected ? "Channel ready." : "ESP32 offline."}';
 
       checks.add(
         DiagnosticCheckItem(title: entry.$1, status: status, detail: detail),
@@ -108,12 +105,10 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
 
     checks.addAll([
       DiagnosticCheckItem(
-        title: '8. Saved calibration configuration',
-        status: robot.isFullyCalibrated
-            ? DiagnosticStatus.pass
-            : DiagnosticStatus.warning,
+        title: '8. Continuous-rotation speed & pulse profile',
+        status: DiagnosticStatus.pass,
         detail:
-            '${robot.calibratedJointCount}/4 actuators verified in local storage.',
+            'Default speed limit ${robot.speedLimitPercent.round()}% · ${robot.calibratedJointCount}/4 neutral trim profiles customized.',
       ),
       DiagnosticCheckItem(
         title: '9. Emergency Stop software status',
@@ -139,14 +134,14 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     RobotProvider robot,
     ServoProfile profile,
   ) async {
-    final minCtrl = TextEditingController(
-      text: profile.minLimit.round().toString(),
+    final neutralCtrl = TextEditingController(
+      text: profile.neutralPulseMicroseconds.toString(),
     );
-    final centerCtrl = TextEditingController(
-      text: profile.logicalCenter.round().toString(),
+    final speedCtrl = TextEditingController(
+      text: profile.maxSpeedPercent.round().toString(),
     );
-    final maxCtrl = TextEditingController(
-      text: profile.maxLimit.round().toString(),
+    final durationCtrl = TextEditingController(
+      text: profile.defaultDurationMs.toString(),
     );
 
     final saved = await showDialog<bool>(
@@ -159,25 +154,28 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Enter physically verified mechanical limits (0°–180°). '
-              'Never assume 0°–180° is safe without testing.',
+              'Configure continuous-rotation neutral pulse (1400–1600 µs), max speed (5–100%), and default timed pulse duration (50–3000 ms).',
               style: TextStyle(fontSize: 12, color: Colors.white70),
             ),
             const SizedBox(height: 12),
             TextField(
-              controller: minCtrl,
+              controller: neutralCtrl,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Min Angle (°)'),
+              decoration: const InputDecoration(
+                labelText: 'Neutral Pulse (µs, default 1500)',
+              ),
             ),
             TextField(
-              controller: centerCtrl,
+              controller: speedCtrl,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Center Angle (°)'),
+              decoration: const InputDecoration(labelText: 'Max Speed (%)'),
             ),
             TextField(
-              controller: maxCtrl,
+              controller: durationCtrl,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Max Angle (°)'),
+              decoration: const InputDecoration(
+                labelText: 'Default Pulse Duration (ms)',
+              ),
             ),
           ],
         ),
@@ -188,33 +186,33 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
           ),
           ElevatedButton(
             onPressed: () async {
-              final minV = double.tryParse(minCtrl.text.trim());
-              final centerV = double.tryParse(centerCtrl.text.trim());
-              final maxV = double.tryParse(maxCtrl.text.trim());
-              if (minV == null || centerV == null || maxV == null) return;
+              final neutralV = int.tryParse(neutralCtrl.text.trim());
+              final speedV = double.tryParse(speedCtrl.text.trim());
+              final durV = int.tryParse(durationCtrl.text.trim());
+              if (neutralV == null || speedV == null || durV == null) return;
               final ok = await robot.saveJointCalibration(
                 profile.jointKey,
-                minLimit: minV,
-                maxLimit: maxV,
-                center: centerV,
+                neutralPulseMicroseconds: neutralV,
+                maxSpeedPercent: speedV,
+                defaultDurationMs: durV,
               );
               if (dialogContext.mounted && ok) {
                 Navigator.pop(dialogContext, true);
               }
             },
-            child: const Text('Save Verified Limits'),
+            child: const Text('Save Profile'),
           ),
         ],
       ),
     );
 
-    minCtrl.dispose();
-    centerCtrl.dispose();
-    maxCtrl.dispose();
+    neutralCtrl.dispose();
+    speedCtrl.dispose();
+    durationCtrl.dispose();
 
     if (saved == true && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${profile.label} calibration saved.')),
+        SnackBar(content: Text('${profile.label} profile saved.')),
       );
     }
   }
@@ -224,21 +222,21 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     RobotProvider robot,
     Esp32Service esp32,
     ServoProfile profile,
-    double angle,
+    MotorDirection direction,
   ) async {
-    if (robot.emergencyStopped ||
-        robot.isDemoMode ||
-        !esp32.connected ||
-        !profile.isCalibrated) {
+    if (robot.emergencyStopped || robot.isDemoMode || !esp32.connected) {
       return;
     }
 
-    final result = await esp32.sendCommand({
-      'type': 'servo',
-      'motor': profile.motorId,
-      'servo': profile.jointKey,
-      'angle': angle.round(),
-    });
+    final speed = direction == MotorDirection.stop
+        ? 0
+        : profile.maxSpeedPercent.round().clamp(5, 35);
+    final result = await esp32.sendMotorSpeedCommand(
+      motorId: profile.motorId,
+      jointKey: profile.jointKey,
+      direction: direction,
+      speedPercent: speed,
+    );
     if (context.mounted) {
       showCommandFeedback(context, result);
     }
@@ -409,7 +407,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 const Text(
-                  'CALIBRATION SUMMARY',
+                  'MOTOR PROFILE SUMMARY',
                   style: TextStyle(
                     color: diagBlue,
                     fontWeight: FontWeight.bold,
@@ -417,11 +415,9 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                   ),
                 ),
                 Text(
-                  '${robot.calibratedJointCount}/4 actuators verified',
-                  style: TextStyle(
-                    color: robot.isFullyCalibrated
-                        ? Colors.greenAccent
-                        : Colors.orange,
+                  'Speed cap: ${robot.speedLimitPercent.round()}%',
+                  style: const TextStyle(
+                    color: Colors.greenAccent,
                     fontWeight: FontWeight.bold,
                     fontSize: 12,
                   ),
@@ -437,22 +433,20 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: Colors.white10),
               ),
-              child: Text(
-                robot.isFullyCalibrated
-                    ? 'All 4 3DOF actuators (J1 Base, J2 Shoulder, J3 Elbow, G1 Gripper) have verified calibration limits.'
-                    : '${4 - robot.calibratedJointCount} uncalibrated actuator(s) remain. Hardware movement is blocked until verified.',
-                style: const TextStyle(fontSize: 12, color: Colors.white70),
+              child: const Text(
+                'All 4 channels (J1 Base, J2 Shoulder, J3 Elbow, G1 Gripper) use 360° continuous-rotation speed & timed pulse control. No positional angle calibration is required.',
+                style: TextStyle(fontSize: 12, color: Colors.white70),
               ),
             ),
 
             const SizedBox(height: 22),
 
-            // C. MANUAL CALIBRATION (ADVANCED)
+            // C. MOTOR TRIM & PULSE TEST
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 const Text(
-                  'MANUAL CALIBRATION',
+                  'MOTOR TRIM & TEST',
                   style: TextStyle(
                     color: diagBlue,
                     fontWeight: FontWeight.bold,
@@ -463,7 +457,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                   TextButton(
                     onPressed: robot.resetCalibration,
                     child: const Text(
-                      'Reset Calibration',
+                      'Reset Defaults',
                       style: TextStyle(color: Colors.orange),
                     ),
                   ),
@@ -476,8 +470,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
               final canTestHardware =
                   !robot.emergencyStopped &&
                   !robot.isDemoMode &&
-                  esp32.connected &&
-                  profile.isCalibrated;
+                  esp32.connected;
 
               return Container(
                 margin: const EdgeInsets.only(bottom: 12),
@@ -497,7 +490,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '${profile.motorId} · ${profile.label} (${profile.servoType})',
+                                '${profile.motorId} · ${profile.label} (GPIO ${profile.gpioPin})',
                                 style: const TextStyle(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 14,
@@ -505,13 +498,9 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                profile.isCalibrated
-                                    ? 'Verified: ${profile.minLimit.round()}°–${profile.maxLimit.round()}° · Center ${profile.logicalCenter.round()}°'
-                                    : 'Not calibrated · Channel & limits pending verification',
-                                style: TextStyle(
-                                  color: profile.isCalibrated
-                                      ? Colors.greenAccent
-                                      : Colors.orange,
+                                'Neutral ${profile.neutralPulseMicroseconds}µs · Max ${profile.maxSpeedPercent.round()}% · Pulse ${profile.defaultDurationMs}ms',
+                                style: const TextStyle(
+                                  color: Colors.greenAccent,
                                   fontSize: 12,
                                 ),
                               ),
@@ -521,9 +510,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                         TextButton(
                           onPressed: () =>
                               _showCalibrationDialog(context, robot, profile),
-                          child: Text(
-                            profile.isCalibrated ? 'Edit' : 'Calibrate',
-                          ),
+                          child: const Text('Configure'),
                         ),
                         IconButton(
                           onPressed: () {
@@ -542,29 +529,57 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                     ),
                     if (expanded) ...[
                       const SizedBox(height: 10),
-                      ServoSlider(
-                        name: '${profile.label} Test',
-                        description: canTestHardware
-                            ? 'Controlled hardware test ready'
-                            : 'Controlled test locked (requires Manual/Preset, ESP32 connected, calibrated, E-Stop off)',
-                        icon: Icons.tune,
-                        angle:
-                            robot.angles[profile.jointKey] ??
-                            profile.logicalCenter,
-                        min: profile.minLimit,
-                        max: profile.maxLimit,
-                        onChanged: robot.canUseServos
-                            ? (v) => robot.updateAngle(profile.jointKey, v)
-                            : null,
-                        onChangeEnd: canTestHardware
-                            ? (v) => _sendControlledTest(
-                                context,
-                                robot,
-                                esp32,
-                                profile,
-                                v,
-                              )
-                            : null,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: canTestHardware
+                                  ? () => _sendControlledTest(
+                                      context,
+                                      robot,
+                                      esp32,
+                                      profile,
+                                      MotorDirection.counterClockwise,
+                                    )
+                                  : null,
+                              child: const Text('CCW'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: ElevatedButton(
+                              onPressed: canTestHardware
+                                  ? () => _sendControlledTest(
+                                      context,
+                                      robot,
+                                      esp32,
+                                      profile,
+                                      MotorDirection.stop,
+                                    )
+                                  : null,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.red.shade700,
+                                foregroundColor: Colors.white,
+                              ),
+                              child: const Text('STOP'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: canTestHardware
+                                  ? () => _sendControlledTest(
+                                      context,
+                                      robot,
+                                      esp32,
+                                      profile,
+                                      MotorDirection.clockwise,
+                                    )
+                                  : null,
+                              child: const Text('CW'),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ],

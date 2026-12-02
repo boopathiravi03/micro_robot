@@ -191,7 +191,7 @@ class PresentService extends ChangeNotifier {
       return 'PRESENT contains incompatible or obsolete joint commands.';
     }
     if (!present.isWithinProfiles(robot.servoProfiles)) {
-      return 'PRESENT angles exceed calibrated joint limits.';
+      return 'PRESENT speed exceeds valid limits.';
     }
     if (repeatMode == PresentRepeatMode.repeatN && repeatCount < 1) {
       return 'Repeat count must be at least 1.';
@@ -363,16 +363,29 @@ class PresentService extends ChangeNotifier {
     final type = payload['type'] as String?;
     if (type == 'servo') {
       final servo = payload['servo'] as String?;
-      final angle = (payload['angle'] as num?)?.toDouble();
-      if (servo != null && angle != null) {
-        robot.updateAngle(servo, angle);
+      final legacyAngle = (payload['angle'] as num?)?.toInt() ?? 90;
+      final speed = (payload['speed'] as num?)?.toDouble() ?? 35.0;
+      if (servo != null) {
+        final dir = legacyAngle > 90
+            ? MotorDirection.clockwise
+            : legacyAngle < 90
+            ? MotorDirection.counterClockwise
+            : MotorDirection.stop;
+        robot.updateMotorState(
+          servo,
+          direction: dir,
+          speedPercent: dir == MotorDirection.stop ? 0.0 : speed,
+          isRunning: dir != MotorDirection.stop && speed > 0,
+        );
       }
     } else if (type == 'gripper') {
-      final action = payload['action'] as String?;
-      if (action == 'OPEN') {
+      final action = (payload['action'] as String? ?? '').toLowerCase();
+      if (action == 'open') {
         robot.setGripperIntent(GripperIntent.open);
-      } else if (action == 'CLOSE') {
+      } else if (action == 'close') {
         robot.setGripperIntent(GripperIntent.close);
+      } else if (action == 'stop') {
+        robot.setGripperIntent(GripperIntent.stop);
       }
     }
   }
