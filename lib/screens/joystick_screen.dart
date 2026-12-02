@@ -47,7 +47,7 @@ class _JoystickScreenState extends State<JoystickScreen>
   int? _activeElbowPointer;
   bool _togglingGripper = false;
 
-  double speed = Robot3DofConfig.defaultInitialSpeedLimit;
+  double speed = 50;
 
   @override
   void initState() {
@@ -138,21 +138,15 @@ class _JoystickScreenState extends State<JoystickScreen>
   }
 
   Map<String, dynamic> _buildJoystickPayload(Offset value) {
-    final activeSpeed = speed.round().clamp(0, 100);
-    final isZeroSpeed = activeSpeed == 0;
-    final mappedX = isZeroSpeed
-        ? 0.0
-        : double.parse(value.dx.toStringAsFixed(2));
-    final mappedY = isZeroSpeed
-        ? 0.0
-        : double.parse(value.dy.toStringAsFixed(2));
+    final mappedX = double.parse(value.dx.toStringAsFixed(2));
+    final mappedY = double.parse(value.dy.toStringAsFixed(2));
     return <String, dynamic>{
       'type': 'joystick',
       'x': mappedX,
       'y': mappedY,
       'base': mappedX,
       'shoulder': mappedY,
-      'speed': activeSpeed,
+      'speed': speed.round(),
     };
   }
 
@@ -208,7 +202,6 @@ class _JoystickScreenState extends State<JoystickScreen>
         shoulderY = 0;
       });
     }
-    _updateJoystickMotorStates(robot, Offset.zero);
     await _sendPrimaryJoystickCommand(robot, esp32, Offset.zero);
   }
 
@@ -257,6 +250,11 @@ class _JoystickScreenState extends State<JoystickScreen>
     }
   }
 
+  double _elbowStepDegrees() {
+    // Scale step size cleanly from movement speed (2° at 10% up to 6° at 100%).
+    return 2.0 + (speed / 100.0) * 4.0;
+  }
+
   Future<void> _stepElbow(
     RobotProvider robot,
     Esp32Service esp32,
@@ -268,34 +266,22 @@ class _JoystickScreenState extends State<JoystickScreen>
     }
 
     final present = context.read<PresentService>();
-    final dir = directionSign > 0
-        ? MotorDirection.clockwise
-        : MotorDirection.counterClockwise;
-    final activeSpeed = speed.round().clamp(0, 100);
-    final motor = ContinuousServoMotor(
-      motorId: 'J3',
-      jointName: 'Elbow',
-      gpioPin: 25,
-      direction: activeSpeed == 0 ? MotorDirection.stop : dir,
-      speedPercent: activeSpeed.toDouble(),
-      isRunning: activeSpeed > 0,
-    );
+    final profile = robot.profileFor('Elbow')!;
+    final current = robot.angles['Elbow'] ?? profile.logicalCenter;
+    final nextAngle = (current + directionSign * _elbowStepDegrees())
+        .clamp(profile.minLimit, profile.maxLimit)
+        .toDouble();
 
     final payload = <String, dynamic>{
       'type': 'servo',
       'motor': 'J3',
       'servo': 'Elbow',
-      'angle': motor.toLegacySpeedAngle(),
-      'speed': activeSpeed,
+      'angle': nextAngle.round(),
+      'speed': speed.round(),
     };
 
     if (robot.isDemoMode) {
-      robot.updateMotorState(
-        'Elbow',
-        direction: motor.direction,
-        speedPercent: activeSpeed.toDouble(),
-        isRunning: activeSpeed > 0,
-      );
+      robot.updateAngle('Elbow', nextAngle);
       present.recordAcceptedCommand(payload);
       return;
     }
@@ -314,12 +300,7 @@ class _JoystickScreenState extends State<JoystickScreen>
     final result = await esp32.sendCommand(payload);
 
     if (result.success && !robot.emergencyStopped) {
-      robot.updateMotorState(
-        'Elbow',
-        direction: motor.direction,
-        speedPercent: activeSpeed.toDouble(),
-        isRunning: activeSpeed > 0,
-      );
+      robot.updateAngle('Elbow', nextAngle);
       present.recordAcceptedCommand(payload);
     } else if (!result.success && mounted) {
       _stopElbowHold();
@@ -367,40 +348,15 @@ class _JoystickScreenState extends State<JoystickScreen>
         _activeElbowPointer != pointer) {
       return;
     }
-    final wasActive = _activeElbowHold != null || _elbowHoldTimer != null;
     _elbowHoldTimer?.cancel();
     _elbowHoldTimer = null;
     _activeElbowPointer = null;
     if (mounted && _activeElbowHold != null) {
       setState(() => _activeElbowHold = null);
     }
-    if (wasActive && mounted) {
-      final robot = context.read<RobotProvider>();
-      final esp32 = context.read<Esp32Service>();
-      robot.updateMotorState(
-        'Elbow',
-        direction: MotorDirection.stop,
-        speedPercent: 0.0,
-        isRunning: false,
-      );
-      if (!robot.isDemoMode && esp32.connected && !robot.emergencyStopped) {
-        unawaited(
-          esp32.sendMotorSpeedCommand(
-            motorId: 'J3',
-            jointKey: 'Elbow',
-            direction: MotorDirection.stop,
-            speedPercent: 0,
-          ),
-        );
-      }
-    }
   }
 
-  Future<void> _sendGripperAction(
-    RobotProvider robot,
-    Esp32Service esp32,
-    GripperIntent intent,
-  ) async {
+  Future<void> _toggleGripper(RobotProvider robot, Esp32Service esp32) async {
     if (_togglingGripper || esp32.sendingCommand) return;
     if (!_canInteractControl(robot, esp32, const ['Gripper'])) {
       _showDisabledReason(context, robot, esp32, 'G1 GRIPPER', const [
@@ -410,15 +366,17 @@ class _JoystickScreenState extends State<JoystickScreen>
     }
 
     final present = context.read<PresentService>();
-    final actionStr = intent.label.toLowerCase();
+    final currentlyOpen = robot.gripperIntent != GripperIntent.close;
+    final nextIntent = currentlyOpen ? GripperIntent.close : GripperIntent.open;
     final payload = <String, dynamic>{
       'type': 'gripper',
       'actuator': 'G1',
-      'action': actionStr,
+      'action': nextIntent.label,
+      'open': nextIntent == GripperIntent.open,
     };
 
     if (robot.isDemoMode) {
-      robot.setGripperIntent(intent);
+      robot.setGripperIntent(nextIntent);
       present.recordAcceptedCommand(payload);
       return;
     }
@@ -430,7 +388,7 @@ class _JoystickScreenState extends State<JoystickScreen>
       final result = await esp32.sendCommand(payload);
 
       if (result.success && !robot.emergencyStopped) {
-        robot.setGripperIntent(intent);
+        robot.setGripperIntent(nextIntent);
         present.recordAcceptedCommand(payload);
       }
       if (mounted) {
@@ -443,56 +401,28 @@ class _JoystickScreenState extends State<JoystickScreen>
     }
   }
 
-  Future<void> _toggleGripper(RobotProvider robot, Esp32Service esp32) async {
-    final currentlyOpen = robot.gripperIntent == GripperIntent.open;
-    final nextIntent = currentlyOpen ? GripperIntent.close : GripperIntent.open;
-    await _sendGripperAction(robot, esp32, nextIntent);
-  }
+  void _updateJoystickSetpoints(RobotProvider robot, Offset value) {
+    if (value == Offset.zero) return;
 
-  void _updateJoystickMotorStates(RobotProvider robot, Offset value) {
-    if (value == Offset.zero || speed <= 0) {
-      robot.updateMotorState(
-        'Base',
-        direction: MotorDirection.stop,
-        speedPercent: 0.0,
-        isRunning: false,
-      );
-      robot.updateMotorState(
-        'Shoulder',
-        direction: MotorDirection.stop,
-        speedPercent: 0.0,
-        isRunning: false,
-      );
-      return;
+    final baseProfile = robot.profileFor('Base');
+    if (baseProfile != null && value.dx != 0) {
+      final halfSpan =
+          (baseProfile.maxLimit - baseProfile.minLimit).clamp(0.0, 180.0) / 2.0;
+      final target = baseProfile.logicalCenter + value.dx * halfSpan;
+      robot.updateAngle('Base', target);
     }
 
-    final baseMag = value.dx.abs().clamp(0.0, 1.0);
-    final baseSpeed = (baseMag * speed).roundToDouble();
-    final baseDir = baseMag < 0.05 || baseSpeed <= 0
-        ? MotorDirection.stop
-        : (value.dx > 0
-              ? MotorDirection.clockwise
-              : MotorDirection.counterClockwise);
-    robot.updateMotorState(
-      'Base',
-      direction: baseDir,
-      speedPercent: baseDir == MotorDirection.stop ? 0.0 : baseSpeed,
-      isRunning: baseDir != MotorDirection.stop,
-    );
-
-    final shoulderMag = value.dy.abs().clamp(0.0, 1.0);
-    final shoulderSpeed = (shoulderMag * speed).roundToDouble();
-    final shoulderDir = shoulderMag < 0.05 || shoulderSpeed <= 0
-        ? MotorDirection.stop
-        : (value.dy > 0
-              ? MotorDirection.clockwise
-              : MotorDirection.counterClockwise);
-    robot.updateMotorState(
-      'Shoulder',
-      direction: shoulderDir,
-      speedPercent: shoulderDir == MotorDirection.stop ? 0.0 : shoulderSpeed,
-      isRunning: shoulderDir != MotorDirection.stop,
-    );
+    final shoulderProfile = robot.profileFor('Shoulder');
+    if (shoulderProfile != null && value.dy != 0) {
+      final halfSpan =
+          (shoulderProfile.maxLimit - shoulderProfile.minLimit).clamp(
+            0.0,
+            180.0,
+          ) /
+          2.0;
+      final target = shoulderProfile.logicalCenter + value.dy * halfSpan;
+      robot.updateAngle('Shoulder', target);
+    }
   }
 
   Future<void> _togglePresentRecording(
@@ -597,26 +527,6 @@ class _JoystickScreenState extends State<JoystickScreen>
     robot.resumeControls();
   }
 
-  Future<void> _handleStopAll(RobotProvider robot, Esp32Service esp32) async {
-    _stopElbowHold();
-    _joystickHeld = false;
-    _stopJoystickHeartbeat();
-    esp32.cancelPendingJoystickCommands();
-    if (mounted && (baseX != 0 || shoulderY != 0)) {
-      setState(() {
-        baseX = 0;
-        shoulderY = 0;
-      });
-    }
-    robot.stopAllMotorsLocal();
-    if (!robot.isDemoMode && esp32.connected && !robot.emergencyStopped) {
-      final res = await esp32.sendStopAll();
-      if (mounted) {
-        showCommandFeedback(context, res);
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final robot = context.watch<RobotProvider>();
@@ -632,23 +542,14 @@ class _JoystickScreenState extends State<JoystickScreen>
     final canGripper = _canInteractControl(robot, esp32, const ['Gripper']);
     final canSpeed = !stopped && !robot.isPresetMode;
 
-    final maxSpeedLimit = robot.speedLimitPercent.clamp(10.0, 100.0);
-    if (speed > maxSpeedLimit) {
-      speed = maxSpeedLimit;
-    }
+    final gripperIsOpen = robot.gripperIntent != GripperIntent.close;
+    final elbowProfile = robot.profileFor('Elbow')!;
+    final elbowAngle = (robot.angles['Elbow'] ?? elbowProfile.logicalCenter)
+        .clamp(elbowProfile.minLimit, elbowProfile.maxLimit)
+        .toDouble();
 
-    final gripperIsOpen = robot.gripperIntent == GripperIntent.open;
-    final baseMotor = robot.motorFor('Base')!;
-    final shoulderMotor = robot.motorFor('Shoulder')!;
-    final elbowMotor = robot.motorFor('Elbow')!;
-    final gripperMotor = robot.motorFor('Gripper')!;
-
-    final displayBaseText = canJoystick && baseMotor.isRunning
-        ? '${baseMotor.direction.label} ${baseMotor.speedPercent.round()}%'
-        : 'STOP 0%';
-    final displayShoulderText = canJoystick && shoulderMotor.isRunning
-        ? '${shoulderMotor.direction.label} ${shoulderMotor.speedPercent.round()}%'
-        : 'STOP 0%';
+    final displayBaseX = canJoystick ? baseX : 0.0;
+    final displayShoulderY = canJoystick ? shoulderY : 0.0;
 
     final modeLabel = switch (robot.mode) {
       RobotMode.manual => 'MANUAL MODE',
@@ -824,7 +725,7 @@ class _JoystickScreenState extends State<JoystickScreen>
                                               baseX = value.dx;
                                               shoulderY = value.dy;
                                             });
-                                            _updateJoystickMotorStates(
+                                            _updateJoystickSetpoints(
                                               robot,
                                               value,
                                             );
@@ -840,11 +741,11 @@ class _JoystickScreenState extends State<JoystickScreen>
                                   ),
                                 ),
                                 Text(
-                                  'J1 BASE: $displayBaseText   J2 SHOULDER: $displayShoulderText',
+                                  'BASE (J1): ${displayBaseX.toStringAsFixed(2)}   SHOULDER (J2): ${displayShoulderY.toStringAsFixed(2)}',
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
                                     color: gameMuted,
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
@@ -879,18 +780,16 @@ class _JoystickScreenState extends State<JoystickScreen>
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  elbowMotor.isRunning
-                                      ? '${elbowMotor.direction.label} ${elbowMotor.speedPercent.round()}%'
-                                      : 'STOP',
+                                  '${elbowAngle.round()}°',
                                   style: TextStyle(
                                     color: canElbow ? gameBlue : Colors.white38,
-                                    fontSize: 20,
+                                    fontSize: 24,
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
-                                const Text(
-                                  'GPIO 25 · 360° CONT.',
-                                  style: TextStyle(
+                                Text(
+                                  '${elbowProfile.minLimit.round()}°–${elbowProfile.maxLimit.round()}°',
+                                  style: const TextStyle(
                                     color: gameMuted,
                                     fontSize: 10,
                                   ),
@@ -1031,15 +930,10 @@ class _JoystickScreenState extends State<JoystickScreen>
                                           ),
                                           child: Slider(
                                             key: const ValueKey('speed_slider'),
-                                            value: speed.clamp(
-                                              0.0,
-                                              maxSpeedLimit,
-                                            ),
-                                            min: 0,
-                                            max: maxSpeedLimit,
-                                            divisions: (maxSpeedLimit / 5)
-                                                .round()
-                                                .clamp(1, 20),
+                                            value: speed,
+                                            min: 10,
+                                            max: 100,
+                                            divisions: 9,
                                             activeColor: gameBlue,
                                             inactiveColor: Colors.white12,
                                             onChanged: canSpeed
@@ -1071,58 +965,15 @@ class _JoystickScreenState extends State<JoystickScreen>
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Row(
-                                      children: [
-                                        const Expanded(
-                                          child: Text(
-                                            'GRIPPER · G1 (350ms)',
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.bold,
-                                              letterSpacing: 0.8,
-                                            ),
-                                          ),
-                                        ),
-                                        TextButton(
-                                          key: const ValueKey(
-                                            'gripper_stop_button',
-                                          ),
-                                          style: TextButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 2,
-                                            ),
-                                            minimumSize: Size.zero,
-                                            tapTargetSize: MaterialTapTargetSize
-                                                .shrinkWrap,
-                                          ),
-                                          onPressed: canGripper
-                                              ? () => _sendGripperAction(
-                                                  robot,
-                                                  esp32,
-                                                  GripperIntent.stop,
-                                                )
-                                              : null,
-                                          child: const Text(
-                                            'STOP',
-                                            style: TextStyle(
-                                              color: Colors.orangeAccent,
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.bold,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    Text(
-                                      gripperMotor.lastCommand,
-                                      style: const TextStyle(
-                                        color: gameMuted,
-                                        fontSize: 10,
+                                    const Text(
+                                      'GRIPPER · G1 (SG90)',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        letterSpacing: 1.0,
                                       ),
                                     ),
-                                    const SizedBox(height: 2),
+                                    const SizedBox(height: 4),
                                     GripperToggleCard(
                                       isOpen: gripperIsOpen,
                                       enabled: canGripper,
@@ -1226,50 +1077,9 @@ class _JoystickScreenState extends State<JoystickScreen>
                                           ),
                                         ),
                                       ),
-                                      const SizedBox(width: 6),
+                                      const SizedBox(width: 8),
                                       Expanded(
-                                        flex: 3,
-                                        child: SizedBox(
-                                          height: 48,
-                                          child: OutlinedButton(
-                                            key: const ValueKey(
-                                              'joystick_stop_all_button',
-                                            ),
-                                            onPressed: stopped
-                                                ? null
-                                                : () => _handleStopAll(
-                                                    robot,
-                                                    esp32,
-                                                  ),
-                                            style: OutlinedButton.styleFrom(
-                                              foregroundColor:
-                                                  Colors.orangeAccent,
-                                              side: const BorderSide(
-                                                color: Colors.orangeAccent,
-                                              ),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 4,
-                                                  ),
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(14),
-                                              ),
-                                            ),
-                                            child: const Text(
-                                              'STOP ALL',
-                                              textAlign: TextAlign.center,
-                                              style: TextStyle(
-                                                fontSize: 9,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Expanded(
-                                        flex: 5,
+                                        flex: 6,
                                         child: SizedBox(
                                           height: 48,
                                           child: ElevatedButton.icon(

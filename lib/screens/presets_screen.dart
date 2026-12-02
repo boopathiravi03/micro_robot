@@ -11,29 +11,8 @@ const Color presetPanel = Color(0xFF151F30);
 const Color presetBlue = Color(0xFF38BDF8);
 const Color presetMuted = Color(0xFF94A3B8);
 
-class PresetsScreen extends StatefulWidget {
+class PresetsScreen extends StatelessWidget {
   const PresetsScreen({super.key});
-
-  @override
-  State<PresetsScreen> createState() => _PresetsScreenState();
-}
-
-class _PresetsScreenState extends State<PresetsScreen> {
-  bool _runningSequence = false;
-  bool _stopSequenceRequested = false;
-  String? _activeSequenceName;
-
-  @override
-  void deactivate() {
-    _stopSequenceRequested = true;
-    super.deactivate();
-  }
-
-  @override
-  void dispose() {
-    _stopSequenceRequested = true;
-    super.dispose();
-  }
 
   String _formatDuration(int ms) {
     if (ms < 1000) return '${ms}ms';
@@ -127,46 +106,19 @@ class _PresetsScreenState extends State<PresetsScreen> {
     }
   }
 
-  Future<void> _stopAllSequences(
-    BuildContext context,
-    RobotProvider robot,
-    Esp32Service esp32,
-    PresentService presentService,
-  ) async {
-    _stopSequenceRequested = true;
-    presentService.stopExecution();
-    robot.stopAllMotorsLocal();
-    if (!robot.isDemoMode && esp32.connected) {
-      final res = await esp32.sendStopAll();
-      if (context.mounted) {
-        showCommandFeedback(context, res);
-      }
-    } else if (context.mounted) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text('All sequences and motors stopped.')),
-        );
-    }
-  }
-
-  Future<void> _applyTimedPreset(
+  Future<void> _applyBuiltInPreset(
     BuildContext context,
     RobotProvider robot,
     Esp32Service esp32,
     PresentService presentService,
     RobotPreset preset,
   ) async {
-    if (_runningSequence) return;
-
     if (esp32.selfTestActive) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
           const SnackBar(
-            content: Text(
-              'Sequences locked while startup self-test is active.',
-            ),
+            content: Text('Presets locked while startup self-test is active.'),
           ),
         );
       return;
@@ -178,7 +130,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
         ..showSnackBar(
           const SnackBar(
             content: Text(
-              'Stop active PRESENT recording/playback before running a sequence.',
+              'Stop active PRESENT recording/playback before applying a position.',
             ),
           ),
         );
@@ -202,7 +154,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
         ..showSnackBar(
           const SnackBar(
             content: Text(
-              'Switch to Preset Mode or Demo Mode in Settings to run sequences.',
+              'Switch to Preset Mode or Demo Mode in Settings to apply positions.',
             ),
           ),
         );
@@ -214,123 +166,81 @@ class _PresetsScreenState extends State<PresetsScreen> {
         ..hideCurrentSnackBar()
         ..showSnackBar(
           const SnackBar(
-            content: Text(
-              'Sequence contains invalid speed or duration limits.',
-            ),
+            content: Text('Preset angles exceed calibrated joint limits.'),
           ),
         );
       return;
     }
 
-    if (!robot.isDemoMode && !esp32.connected) {
+    if (robot.isDemoMode) {
+      robot.applyPreset(preset);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('${preset.name} simulated locally (Demo Mode).'),
+          ),
+        );
+      return;
+    }
+
+    if (!esp32.connected) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
           const SnackBar(
-            content: Text(
-              'Connect ESP32 in Settings before running hardware sequences.',
-            ),
+            content: Text('Connect ESP32 in Settings before physical presets.'),
           ),
         );
       return;
     }
 
-    setState(() {
-      _runningSequence = true;
-      _stopSequenceRequested = false;
-      _activeSequenceName = preset.name;
+    const jointOrder = ['Base', 'Shoulder', 'Elbow'];
+    for (final jointKey in jointOrder) {
+      final angle = preset.angles[jointKey];
+      final profile = robot.profileFor(jointKey);
+      if (angle == null || profile == null) continue;
+      final res = await esp32.sendCommand({
+        'type': 'servo',
+        'motor': profile.motorId,
+        'servo': jointKey,
+        'angle': angle.round(),
+        'speed': 50,
+      });
+      if (!res.success || robot.emergencyStopped) {
+        if (context.mounted) {
+          showCommandFeedback(context, res);
+        }
+        return;
+      }
+      robot.updateAngle(jointKey, angle);
+    }
+
+    final gripperRes = await esp32.sendCommand({
+      'type': 'gripper',
+      'actuator': 'G1',
+      'action': preset.gripperState.label,
+      'open': preset.gripperState == GripperIntent.open,
     });
-
-    try {
-      for (final step in preset.steps) {
-        if (_stopSequenceRequested ||
-            robot.emergencyStopped ||
-            (!robot.isDemoMode && !esp32.connected)) {
-          break;
-        }
-
-        if (step.gripperAction != null) {
-          final intent = step.gripperAction == 'open'
-              ? GripperIntent.open
-              : step.gripperAction == 'close'
-              ? GripperIntent.close
-              : GripperIntent.stop;
-          if (!robot.isDemoMode) {
-            final res = await esp32.sendGripperCommand(
-              action: step.gripperAction!,
-            );
-            if (!res.success || robot.emergencyStopped) {
-              if (context.mounted) showCommandFeedback(context, res);
-              return;
-            }
-          }
-          robot.setGripperIntent(intent, durationMs: step.durationMs);
-          await Future<void>.delayed(Duration(milliseconds: step.durationMs));
-        } else {
-          if (!robot.isDemoMode) {
-            final res = await esp32.sendMotorSpeedCommand(
-              motorId: step.motorId,
-              jointKey: step.jointKey,
-              direction: step.direction,
-              speedPercent: step.speedPercent,
-              durationMs: step.durationMs,
-            );
-            if (!res.success || robot.emergencyStopped) {
-              if (context.mounted) showCommandFeedback(context, res);
-              return;
-            }
-          }
-          robot.updateMotorState(
-            step.jointKey,
-            direction: step.direction,
-            speedPercent: step.speedPercent.toDouble(),
-            isRunning: step.direction != MotorDirection.stop,
-            commandDuration: Duration(milliseconds: step.durationMs),
-          );
-
-          await Future<void>.delayed(Duration(milliseconds: step.durationMs));
-
-          if (!robot.isDemoMode && esp32.connected && !robot.emergencyStopped) {
-            await esp32.sendMotorSpeedCommand(
-              motorId: step.motorId,
-              jointKey: step.jointKey,
-              direction: MotorDirection.stop,
-              speedPercent: 0,
-            );
-          }
-          robot.updateMotorState(
-            step.jointKey,
-            direction: MotorDirection.stop,
-            speedPercent: 0.0,
-            isRunning: false,
-          );
-        }
-      }
-
+    if (!gripperRes.success || robot.emergencyStopped) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              content: Text(
-                _stopSequenceRequested
-                    ? '${preset.name} stopped.'
-                    : robot.isDemoMode
-                    ? '${preset.name} simulated (Demo Mode).'
-                    : '${preset.name} completed.',
-              ),
-            ),
-          );
+        showCommandFeedback(context, gripperRes);
       }
-    } finally {
-      robot.stopAllMotorsLocal();
-      if (mounted) {
-        setState(() {
-          _runningSequence = false;
-          _stopSequenceRequested = false;
-          _activeSequenceName = null;
-        });
-      }
+      return;
+    }
+    robot.setGripperIntent(preset.gripperState);
+
+    if (context.mounted) {
+      showCommandFeedback(
+        context,
+        CommandResult(
+          success: true,
+          accepted: gripperRes.accepted,
+          executed: gripperRes.executed,
+          dryRun: gripperRes.dryRun,
+          message: '${preset.name} sent to ESP32.',
+        ),
+      );
     }
   }
 
@@ -390,7 +300,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
                       robot.isDemoMode
                           ? 'Demo Mode: playback runs locally in simulation only.'
                           : esp32.connected
-                          ? 'ESP32 connected · 360° Continuous Timed Sequences'
+                          ? 'ESP32 connected (${robot.calibratedJointCount}/4 calibrated).'
                           : 'ESP32 offline. Connect in Settings before hardware execution.',
                       style: const TextStyle(fontSize: 12),
                     ),
@@ -652,47 +562,17 @@ class _PresetsScreenState extends State<PresetsScreen> {
               }),
 
             const SizedBox(height: 24),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'TIMED SEQUENCES',
-                  style: TextStyle(
-                    color: presetBlue,
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1.4,
-                  ),
-                ),
-                ElevatedButton.icon(
-                  key: const ValueKey('presets_stop_all_button'),
-                  onPressed: () =>
-                      _stopAllSequences(context, robot, esp32, presentService),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.orange.shade800,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                  ),
-                  icon: const Icon(Icons.stop_circle_outlined, size: 16),
-                  label: const Text('STOP ALL', style: TextStyle(fontSize: 11)),
-                ),
-              ],
-            ),
-            if (_runningSequence && _activeSequenceName != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Running sequence: $_activeSequenceName...',
-                style: const TextStyle(color: presetBlue, fontSize: 12),
+            const Text(
+              'BUILT-IN POSITIONS',
+              style: TextStyle(
+                color: presetBlue,
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1.4,
               ),
-            ],
+            ),
             const SizedBox(height: 10),
-            ...robot.allPresets.map((preset) {
-              final desc = preset.description.isNotEmpty
-                  ? preset.description
-                  : preset.steps.map((s) => s.summary).join(' · ');
+            ...robot.builtInPresets.map((preset) {
               return Container(
                 margin: const EdgeInsets.only(bottom: 10),
                 padding: const EdgeInsets.symmetric(
@@ -707,7 +587,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
                 child: Row(
                   children: [
                     const Icon(
-                      Icons.timer_outlined,
+                      Icons.bookmark_outline,
                       color: presetBlue,
                       size: 20,
                     ),
@@ -725,7 +605,7 @@ class _PresetsScreenState extends State<PresetsScreen> {
                           ),
                           const SizedBox(height: 3),
                           Text(
-                            desc,
+                            'J1 ${preset.angles['Base']?.round() ?? 90}° · J2 ${preset.angles['Shoulder']?.round() ?? 90}° · J3 ${preset.angles['Elbow']?.round() ?? 90}° · G1 ${preset.gripperState.label}',
                             style: const TextStyle(
                               color: presetMuted,
                               fontSize: 11,
@@ -735,27 +615,18 @@ class _PresetsScreenState extends State<PresetsScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    if (preset.isCustom)
-                      IconButton(
-                        onPressed: () => robot.deleteCustomPreset(preset.id),
-                        icon: const Icon(
-                          Icons.delete_outline,
-                          color: Colors.redAccent,
-                          size: 18,
-                        ),
-                      ),
                     OutlinedButton(
                       key: ValueKey('apply_builtin_${preset.id}'),
-                      onPressed: presentService.isExecuting || _runningSequence
+                      onPressed: presentService.isExecuting
                           ? null
-                          : () => _applyTimedPreset(
+                          : () => _applyBuiltInPreset(
                               context,
                               robot,
                               esp32,
                               presentService,
                               preset,
                             ),
-                      child: const Text('RUN'),
+                      child: const Text('APPLY'),
                     ),
                   ],
                 ),

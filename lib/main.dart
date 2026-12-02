@@ -251,7 +251,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     };
 
     final bool isHardwareReady =
-        !robot.emergencyStopped && !robot.isDemoMode && esp32.connected;
+        !robot.emergencyStopped &&
+        !robot.isDemoMode &&
+        esp32.connected &&
+        robot.isFullyCalibrated;
 
     final String readinessTitle = isHardwareReady ? 'Ready' : 'Not Ready';
     final String readinessDetail = robot.emergencyStopped
@@ -260,7 +263,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ? 'Demo Mode (Simulated only)'
         : !esp32.connected
         ? 'ESP32 Disconnected'
-        : '360° Continuous · Speed cap ${robot.speedLimitPercent.round()}%';
+        : !robot.isFullyCalibrated
+        ? 'Not calibrated (${robot.calibratedJointCount}/4)'
+        : 'All safety checks passed';
 
     final armStatusSubtitle = robot.emergencyStopped
         ? 'Emergency Stop active · Controls Locked'
@@ -503,12 +508,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     child: Row(
                       children: [
                         Icon(
-                          esp32.lastStatus?.motionActive == true
-                              ? Icons.motion_photos_on
-                              : Icons.tune,
-                          color: esp32.lastStatus?.motionActive == true
+                          robot.isFullyCalibrated ? Icons.verified : Icons.tune,
+                          color: robot.isFullyCalibrated
                               ? Colors.green
-                              : blue,
+                              : Colors.orange,
                           size: 20,
                         ),
                         const SizedBox(width: 10),
@@ -517,17 +520,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               const Text(
-                                'Servo Mode',
+                                'Calibration',
                                 style: TextStyle(color: muted, fontSize: 11),
                               ),
                               Text(
-                                esp32.lastStatus?.motionActive == true
-                                    ? '360° · Active'
-                                    : '360° · Idle',
-                                style: const TextStyle(
+                                robot.isFullyCalibrated
+                                    ? 'Calibrated (4/4)'
+                                    : 'Not calibrated (${robot.calibratedJointCount}/4)',
+                                style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 12,
-                                  color: Colors.green,
+                                  color: robot.isFullyCalibrated
+                                      ? Colors.green
+                                      : Colors.orange,
                                 ),
                               ),
                             ],
@@ -801,8 +806,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Expanded(
                 child: QuickCard(
                   icon: Icons.tune,
-                  title: 'Diagnostics',
-                  subtitle: 'Motors & trim',
+                  title: 'Calibration',
+                  subtitle: 'Advanced setup',
                   onTap: _openAdvancedCalibration,
                 ),
               ),
@@ -817,7 +822,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 child: QuickCard(
                   icon: Icons.bookmark_outline,
                   title: 'Presets',
-                  subtitle: 'Timed sequences',
+                  subtitle: 'Saved positions',
                   onTap: () => widget.onNavigate(3),
                 ),
               ),

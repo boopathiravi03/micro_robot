@@ -358,9 +358,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Text(
                     switch (robot.mode) {
                       RobotMode.manual =>
-                        'Manual Mode: Control J1–J3 & G1 with continuous speed & timed pulses (requires ESP32 connection).',
+                        'Manual Mode: Control J1–J3 & G1 with the 3DOF console (requires ESP32 connection and 4/4 calibration).',
                       RobotMode.preset =>
-                        'Preset Mode: Execute Saved Presents and timed sequences; manual joystick controls are locked.',
+                        'Preset Mode: Execute Saved Presents and built-in positions; manual joystick controls are locked.',
                       RobotMode.demo =>
                         'Demo Mode: Explore simulated movements only; never sends physical hardware commands.',
                     },
@@ -401,30 +401,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 10),
                   _safetyRow(
-                    'Servo Mode',
-                    '360° Continuous (Direction, Speed & Timed)',
-                    Colors.greenAccent,
+                    'Calibration Requirement',
+                    '${robot.calibratedJointCount}/4 actuators verified (Mandatory)',
+                    robot.isFullyCalibrated
+                        ? Colors.greenAccent
+                        : Colors.orange,
                   ),
                   const SizedBox(height: 10),
-                  _safetyRow(
-                    'Joystick Speed Cap',
-                    '${robot.speedLimitPercent.round()}% (Conservative default: 35%)',
-                    _settingsBlue,
-                  ),
-                  Slider(
-                    value: robot.speedLimitPercent,
-                    min: 10,
-                    max: 100,
-                    divisions: 18,
-                    activeColor: _settingsBlue,
-                    onChanged: (v) => robot.setSpeedLimitPercent(v),
-                  ),
-                  const SizedBox(height: 6),
                   _safetyRow(
                     'Movement Restrictions',
                     robot.isDemoMode
                         ? 'Demo Mode: Physical commands blocked'
-                        : 'Offline & E-Stop movement blocked',
+                        : 'Uncalibrated & offline movement blocked',
                     _settingsBlue,
                   ),
                   const SizedBox(height: 12),
@@ -443,7 +431,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             builder: (_) => Scaffold(
                               appBar: AppBar(
                                 backgroundColor: const Color(0xFF0B1220),
-                                title: const Text('Motor Diagnostics & Trim'),
+                                title: const Text('Calibration & Diagnostics'),
                               ),
                               body: const DiagnosticsScreen(),
                             ),
@@ -451,7 +439,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         );
                       },
                       icon: const Icon(Icons.tune),
-                      label: const Text('Open Motor Diagnostics & Trim'),
+                      label: const Text('Open Calibration & Diagnostics'),
                     ),
                   ),
                 ],

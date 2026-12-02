@@ -7,108 +7,13 @@ enum RobotMode { manual, preset, demo }
 
 class RobotProvider extends ChangeNotifier {
   static const String _modeKey = 'micro_robot_mode';
-  static const String _calibrationKey = 'micro_robot_continuous_profiles_v1';
-  static const String _presetsKey = 'micro_robot_timed_presets_v1';
+  static const String _calibrationKey = 'micro_robot_3dof_calibration';
 
   RobotMode _mode = RobotMode.demo;
   bool _emergencyStopped = false;
-  GripperIntent _gripperIntent = GripperIntent.stop;
-  double _speedLimitPercent = Robot3DofConfig.defaultInitialSpeedLimit;
-
+  GripperIntent _gripperIntent = GripperIntent.open;
   final Map<String, ServoProfile> _servoProfiles =
       Robot3DofConfig.defaultProfiles();
-  final Map<String, ContinuousServoMotor> _motors =
-      Robot3DofConfig.defaultMotors();
-  final List<RobotPreset> _customPresets = [];
-
-  final List<RobotPreset> builtInPresets = const [
-    RobotPreset(
-      id: 'base_sweep',
-      name: 'Gentle Base Sweep',
-      description: 'Base CW 250ms then CCW 250ms at 25%',
-      steps: [
-        TimedMotorStep(
-          motorId: 'J1',
-          jointKey: 'Base',
-          direction: MotorDirection.clockwise,
-          speedPercent: 25,
-          durationMs: 250,
-        ),
-        TimedMotorStep(
-          motorId: 'J1',
-          jointKey: 'Base',
-          direction: MotorDirection.counterClockwise,
-          speedPercent: 25,
-          durationMs: 250,
-        ),
-      ],
-    ),
-    RobotPreset(
-      id: 'shoulder_elbow_pulse',
-      name: 'Shoulder & Elbow Pulse',
-      description: 'Shoulder CCW 200ms then Elbow CW 250ms at 25%',
-      steps: [
-        TimedMotorStep(
-          motorId: 'J2',
-          jointKey: 'Shoulder',
-          direction: MotorDirection.counterClockwise,
-          speedPercent: 25,
-          durationMs: 200,
-        ),
-        TimedMotorStep(
-          motorId: 'J3',
-          jointKey: 'Elbow',
-          direction: MotorDirection.clockwise,
-          speedPercent: 25,
-          durationMs: 250,
-        ),
-      ],
-    ),
-    RobotPreset(
-      id: 'pick_pulse',
-      name: 'Pick Pulse Sequence',
-      description: 'Elbow CW 250ms then Gripper CLOSE pulse (350ms)',
-      steps: [
-        TimedMotorStep(
-          motorId: 'J3',
-          jointKey: 'Elbow',
-          direction: MotorDirection.clockwise,
-          speedPercent: 25,
-          durationMs: 250,
-        ),
-        TimedMotorStep(
-          motorId: 'G1',
-          jointKey: 'Gripper',
-          direction: MotorDirection.counterClockwise,
-          speedPercent: 30,
-          durationMs: 350,
-          gripperAction: 'close',
-        ),
-      ],
-    ),
-    RobotPreset(
-      id: 'release_retract',
-      name: 'Release & Retract',
-      description: 'Gripper OPEN pulse (350ms) then Elbow CCW 200ms',
-      steps: [
-        TimedMotorStep(
-          motorId: 'G1',
-          jointKey: 'Gripper',
-          direction: MotorDirection.clockwise,
-          speedPercent: 30,
-          durationMs: 350,
-          gripperAction: 'open',
-        ),
-        TimedMotorStep(
-          motorId: 'J3',
-          jointKey: 'Elbow',
-          direction: MotorDirection.counterClockwise,
-          speedPercent: 25,
-          durationMs: 200,
-        ),
-      ],
-    ),
-  ];
 
   RobotMode get mode => _mode;
   bool get isManualMode => _mode == RobotMode.manual;
@@ -116,16 +21,12 @@ class RobotProvider extends ChangeNotifier {
   bool get isDemoMode => _mode == RobotMode.demo;
   bool get emergencyStopped => _emergencyStopped;
   GripperIntent get gripperIntent => _gripperIntent;
-  double get speedLimitPercent => _speedLimitPercent;
-
   Map<String, ServoProfile> get servoProfiles =>
       Map.unmodifiable(_servoProfiles);
-  Map<String, ContinuousServoMotor> get motors => Map.unmodifiable(_motors);
-
-  ContinuousServoMotor? motorFor(String jointKey) => _motors[jointKey];
-  ServoProfile? profileFor(String jointKey) => _servoProfiles[jointKey];
 
   int get totalActuators => _servoProfiles.length;
+
+  ServoProfile? profileFor(String jointKey) => _servoProfiles[jointKey];
 
   int get calibratedJointCount =>
       _servoProfiles.values.where((p) => p.isCalibrated).length;
@@ -135,8 +36,6 @@ class RobotProvider extends ChangeNotifier {
 
   bool isJointCalibrated(String jointKey) =>
       _servoProfiles[jointKey]?.isCalibrated ?? false;
-
-  bool get anyMotorRunning => _motors.values.any((m) => m.isRunning);
 
   bool get canUseJoystick =>
       !_emergencyStopped &&
@@ -154,22 +53,6 @@ class RobotProvider extends ChangeNotifier {
   bool canSendJointHardwareCommand(String jointKey) =>
       !_emergencyStopped && !isDemoMode;
 
-  List<RobotPreset> get customPresets => List.unmodifiable(_customPresets);
-  List<RobotPreset> get allPresets => [...builtInPresets, ..._customPresets];
-
-  RobotProvider() {
-    _loadSavedMode();
-    _loadSavedCalibration();
-    loadCustomPresets();
-  }
-
-  void setSpeedLimitPercent(double value) {
-    final clamped = value.clamp(5.0, 100.0).toDouble();
-    if (_speedLimitPercent == clamped) return;
-    _speedLimitPercent = clamped;
-    notifyListeners();
-  }
-
   Future<void> setMode(RobotMode newMode) async {
     if (_mode == newMode) return;
 
@@ -183,87 +66,63 @@ class RobotProvider extends ChangeNotifier {
   void activateEmergencyStop() {
     if (!_emergencyStopped) {
       _emergencyStopped = true;
+      _gripperIntent = GripperIntent.stop;
+      notifyListeners();
     }
-    stopAllMotorsLocal();
   }
 
   void resumeControls() {
     if (!_emergencyStopped) return;
     _emergencyStopped = false;
-    stopAllMotorsLocal(notify: false);
     notifyListeners();
   }
 
-  void updateMotorState(
-    String jointKey, {
-    required MotorDirection direction,
-    required double speedPercent,
-    required bool isRunning,
-    Duration? commandDuration,
-    String? lastCommand,
-  }) {
-    final existing = _motors[jointKey];
-    if (existing == null) return;
-    final clampedSpeed = isRunning ? speedPercent.clamp(0.0, 100.0) : 0.0;
-    final resolvedDir = clampedSpeed <= 0 ? MotorDirection.stop : direction;
-    _motors[jointKey] = existing.copyWith(
-      direction: resolvedDir,
-      speedPercent: clampedSpeed,
-      isRunning: isRunning && resolvedDir != MotorDirection.stop,
-      commandDuration: commandDuration,
-      lastCommand:
-          lastCommand ??
-          (resolvedDir == MotorDirection.stop
-              ? 'STOP'
-              : '${resolvedDir.label} ${clampedSpeed.round()}%'),
-    );
-    notifyListeners();
-  }
+  final Map<String, double> _angles = {
+    'Base': 90,
+    'Shoulder': 90,
+    'Elbow': 90,
+    'Gripper': 90,
+  };
 
-  void stopAllMotorsLocal({bool notify = true}) {
-    for (final key in _motors.keys) {
-      final existing = _motors[key]!;
-      _motors[key] = existing.copyWith(
-        direction: MotorDirection.stop,
-        speedPercent: 0.0,
-        isRunning: false,
-        lastCommand: 'STOP',
-      );
-    }
-    _gripperIntent = GripperIntent.stop;
-    if (notify) notifyListeners();
-  }
+  final List<RobotPreset> _customPresets = [];
 
-  void setGripperIntent(GripperIntent intent, {int durationMs = 350}) {
-    _gripperIntent = intent;
-    final existing = _motors['Gripper'];
-    if (existing != null) {
-      if (intent == GripperIntent.stop) {
-        _motors['Gripper'] = existing.copyWith(
-          direction: MotorDirection.stop,
-          speedPercent: 0.0,
-          isRunning: false,
-          lastCommand: 'Motor stopped',
-        );
-      } else {
-        _motors['Gripper'] = existing.copyWith(
-          direction: intent == GripperIntent.open
-              ? MotorDirection.clockwise
-              : MotorDirection.counterClockwise,
-          speedPercent: 30.0,
-          isRunning: false, // Timed pulse on ESP32 stops automatically.
-          commandDuration: Duration(milliseconds: durationMs),
-          lastCommand: intent == GripperIntent.open
-              ? 'Opening command sent'
-              : 'Closing command sent',
-        );
-      }
-    }
-    notifyListeners();
-  }
+  final List<RobotPreset> builtInPresets = [
+    RobotPreset(
+      id: 'home',
+      name: 'Home Position',
+      angles: {'Base': 90, 'Shoulder': 90, 'Elbow': 90, 'Gripper': 90},
+      gripperState: GripperIntent.open,
+    ),
+    RobotPreset(
+      id: 'standby',
+      name: 'Standby Position',
+      angles: {'Base': 90, 'Shoulder': 70, 'Elbow': 110, 'Gripper': 90},
+      gripperState: GripperIntent.open,
+    ),
+    RobotPreset(
+      id: 'pick',
+      name: 'Pick Position',
+      angles: {'Base': 90, 'Shoulder': 110, 'Elbow': 60, 'Gripper': 70},
+      gripperState: GripperIntent.close,
+    ),
+    RobotPreset(
+      id: 'reach',
+      name: 'Reach Position',
+      angles: {'Base': 90, 'Shoulder': 60, 'Elbow': 55, 'Gripper': 90},
+      gripperState: GripperIntent.open,
+    ),
+  ];
 
-  bool isPresetWithinLimits(RobotPreset preset) {
-    return preset.isWithinProfiles(_servoProfiles);
+  Map<String, double> get angles => Map.unmodifiable(_angles);
+
+  List<RobotPreset> get customPresets => List.unmodifiable(_customPresets);
+
+  List<RobotPreset> get allPresets => [...builtInPresets, ..._customPresets];
+
+  RobotProvider() {
+    _loadSavedMode();
+    _loadSavedCalibration();
+    loadCustomPresets();
   }
 
   Future<void> _loadSavedCalibration() async {
@@ -276,59 +135,49 @@ class RobotProvider extends ChangeNotifier {
       for (final entry in decoded.entries) {
         final fallback = _servoProfiles[entry.key];
         if (fallback != null && entry.value is Map) {
-          final updated = ServoProfile.fromJson(
+          _servoProfiles[entry.key] = ServoProfile.fromJson(
             Map<String, dynamic>.from(entry.value as Map),
             fallback,
           );
-          _servoProfiles[entry.key] = updated;
-          final motor = _motors[entry.key];
-          if (motor != null) {
-            _motors[entry.key] = motor.copyWith(
-              neutralPulseMicroseconds: updated.neutralPulseMicroseconds,
-              commandDuration: Duration(
-                milliseconds: updated.defaultDurationMs,
-              ),
-            );
-          }
         }
       }
       notifyListeners();
     } catch (_) {
-      // Ignore corrupt calibration cache and keep conservative defaults.
+      // Ignore corrupt calibration cache and keep uncalibrated defaults.
     }
   }
 
   Future<bool> saveJointCalibration(
     String jointKey, {
-    int neutralPulseMicroseconds = 1500,
-    double maxSpeedPercent = 35.0,
-    int defaultDurationMs = 350,
+    required double minLimit,
+    required double maxLimit,
+    required double center,
+    double maxSpeedPercent = 100.0,
   }) async {
     final existing = _servoProfiles[jointKey];
     if (existing == null) return false;
 
-    if (neutralPulseMicroseconds < 1400 ||
-        neutralPulseMicroseconds > 1600 ||
-        maxSpeedPercent < 5 ||
-        maxSpeedPercent > 100 ||
-        defaultDurationMs < 50 ||
-        defaultDurationMs > 3000) {
+    if (minLimit < 0 ||
+        maxLimit > 180 ||
+        minLimit >= maxLimit ||
+        center < minLimit ||
+        center > maxLimit ||
+        maxSpeedPercent < 10 ||
+        maxSpeedPercent > 100) {
       return false;
     }
 
     _servoProfiles[jointKey] = existing.copyWith(
-      neutralPulseMicroseconds: neutralPulseMicroseconds,
+      minLimit: minLimit,
+      maxLimit: maxLimit,
+      logicalCenter: center,
       maxSpeedPercent: maxSpeedPercent,
-      defaultDurationMs: defaultDurationMs,
       isCalibrated: true,
     );
 
-    final motor = _motors[jointKey];
-    if (motor != null) {
-      _motors[jointKey] = motor.copyWith(
-        neutralPulseMicroseconds: neutralPulseMicroseconds,
-        commandDuration: Duration(milliseconds: defaultDurationMs),
-      );
+    final current = _angles[jointKey];
+    if (current != null) {
+      _angles[jointKey] = current.clamp(minLimit, maxLimit).toDouble();
     }
 
     await _saveCalibration();
@@ -354,6 +203,21 @@ class RobotProvider extends ChangeNotifier {
     await prefs.setString(_calibrationKey, encoded);
   }
 
+  void setGripperIntent(GripperIntent intent) {
+    _gripperIntent = intent;
+    final profile = _servoProfiles['Gripper'];
+    if (intent == GripperIntent.open && profile != null) {
+      _angles['Gripper'] = profile.maxLimit;
+    } else if (intent == GripperIntent.close && profile != null) {
+      _angles['Gripper'] = profile.minLimit;
+    }
+    notifyListeners();
+  }
+
+  bool isPresetWithinLimits(RobotPreset preset) {
+    return preset.isWithinProfiles(_servoProfiles);
+  }
+
   Future<void> _loadSavedMode() async {
     final prefs = await SharedPreferences.getInstance();
     final stored = prefs.getString(_modeKey);
@@ -370,7 +234,7 @@ class RobotProvider extends ChangeNotifier {
 
   Future<void> loadCustomPresets() async {
     final prefs = await SharedPreferences.getInstance();
-    final stored = prefs.getString(_presetsKey);
+    final stored = prefs.getString('micro_robot_presets');
 
     if (stored == null) return;
 
@@ -379,13 +243,10 @@ class RobotProvider extends ChangeNotifier {
       _customPresets
         ..clear()
         ..addAll(
-          decoded
-              .map(
-                (item) => RobotPreset.fromJson(
-                  Map<String, dynamic>.from(item as Map),
-                ),
-              )
-              .where((p) => p.steps.isNotEmpty),
+          decoded.map(
+            (item) =>
+                RobotPreset.fromJson(Map<String, dynamic>.from(item as Map)),
+          ),
         );
       notifyListeners();
     } catch (_) {
@@ -393,21 +254,45 @@ class RobotProvider extends ChangeNotifier {
     }
   }
 
-  Future<bool> saveTimedPreset(
-    String name,
-    List<TimedMotorStep> steps, {
-    String description = '',
-  }) async {
+  void updateAngle(String name, double value) {
+    final profile = _servoProfiles[name];
+    if (!_angles.containsKey(name) || profile == null) return;
+
+    _angles[name] = value.clamp(profile.minLimit, profile.maxLimit).toDouble();
+    notifyListeners();
+  }
+
+  void resetAngles() {
+    for (final key in _angles.keys) {
+      final profile = _servoProfiles[key];
+      _angles[key] = profile?.logicalCenter ?? 90;
+    }
+    notifyListeners();
+  }
+
+  void applyPreset(RobotPreset preset) {
+    for (final key in _angles.keys) {
+      final value = preset.angles[key];
+      final profile = _servoProfiles[key];
+      if (value != null) {
+        final min = profile?.minLimit ?? 0;
+        final max = profile?.maxLimit ?? 180;
+        _angles[key] = value.clamp(min, max).toDouble();
+      }
+    }
+    _gripperIntent = preset.gripperState;
+    notifyListeners();
+  }
+
+  Future<bool> saveCustomPreset(String name) async {
     final trimmed = name.trim();
-    if (trimmed.isEmpty || steps.isEmpty) return false;
+    if (trimmed.isEmpty) return false;
 
     final preset = RobotPreset(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       name: trimmed,
-      description: description.trim().isEmpty
-          ? '${steps.length} timed step(s)'
-          : description.trim(),
-      steps: List<TimedMotorStep>.from(steps),
+      angles: Map<String, double>.from(_angles),
+      gripperState: _gripperIntent,
       isCustom: true,
     );
 
@@ -418,14 +303,18 @@ class RobotProvider extends ChangeNotifier {
   }
 
   Future<void> deleteCustomPreset(String id) async {
-    _customPresets.removeWhere((p) => p.id == id);
+    _customPresets.removeWhere((preset) => preset.id == id);
     await _savePresets();
     notifyListeners();
   }
 
   Future<void> _savePresets() async {
     final prefs = await SharedPreferences.getInstance();
-    final encoded = jsonEncode(_customPresets.map((p) => p.toJson()).toList());
-    await prefs.setString(_presetsKey, encoded);
+
+    final encoded = jsonEncode(
+      _customPresets.map((preset) => preset.toJson()).toList(),
+    );
+
+    await prefs.setString('micro_robot_presets', encoded);
   }
 }

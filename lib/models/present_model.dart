@@ -39,10 +39,10 @@ class PresentCommand {
     final type = payload['type'] as String?;
     if (type == 'servo') {
       final servo = payload['servo'] as String?;
-      final speed = (payload['speed'] as num?)?.toDouble() ?? 35.0;
+      final angle = (payload['angle'] as num?)?.toDouble();
       final profile = servo != null ? profiles[servo] : null;
-      if (profile == null) return false;
-      return speed >= 0 && speed <= 100;
+      if (profile == null || angle == null) return false;
+      return angle >= profile.minLimit && angle <= profile.maxLimit;
     }
     return true;
   }

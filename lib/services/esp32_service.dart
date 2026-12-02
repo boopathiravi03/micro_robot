@@ -26,10 +26,6 @@ class ServoChannelStatus {
   final bool outputEnabled;
   final bool verified;
   final int? lastTestedMs;
-  final int speedPercent;
-  final String direction;
-  final bool isRunning;
-  final int neutralPulseUs;
 
   const ServoChannelStatus({
     required this.id,
@@ -45,10 +41,6 @@ class ServoChannelStatus {
     required this.outputEnabled,
     required this.verified,
     this.lastTestedMs,
-    this.speedPercent = 0,
-    this.direction = 'stop',
-    this.isRunning = false,
-    this.neutralPulseUs = 1500,
   });
 
   static String _defaultNameForId(String id) {
@@ -68,7 +60,7 @@ class ServoChannelStatus {
     return ServoChannelStatus(
       id: id,
       name: rawName.isNotEmpty ? rawName : _defaultNameForId(id),
-      model: (json['model'] as String? ?? '360° Continuous').trim(),
+      model: (json['model'] as String? ?? 'SG90').trim(),
       gpio: gpio,
       minAngle: (json['min_angle'] as num?)?.toInt() ?? 0,
       maxAngle: (json['max_angle'] as num?)?.toInt() ?? 180,
@@ -79,17 +71,6 @@ class ServoChannelStatus {
       outputEnabled: json['output_enabled'] as bool? ?? false,
       verified: json['verified'] as bool? ?? false,
       lastTestedMs: (json['last_tested_ms'] as num?)?.toInt(),
-      speedPercent:
-          (json['speed_percent'] as num?)?.toInt() ??
-          (json['speed'] as num?)?.toInt() ??
-          0,
-      direction: (json['direction'] as String? ?? 'stop').trim(),
-      isRunning:
-          (json['running'] as bool?) ?? (json['is_running'] as bool?) ?? false,
-      neutralPulseUs:
-          (json['neutral_us'] as num?)?.toInt() ??
-          (json['neutral_pulse_us'] as num?)?.toInt() ??
-          1500,
     );
   }
 }
@@ -103,7 +84,6 @@ class Esp32Status {
   final String ssid;
   final String ip;
   final String mode;
-  final String servoMode;
   final int servoCount;
   final int verifiedServoCount;
   final bool hardwareConnected;
@@ -119,7 +99,6 @@ class Esp32Status {
   final List<ServoChannelStatus> servoChannels;
   final Map<String, double> angles;
   final Map<String, double> targets;
-  final Map<String, double> speeds;
 
   const Esp32Status({
     this.online = true,
@@ -130,7 +109,6 @@ class Esp32Status {
     this.ssid = 'MicroRobot',
     required this.ip,
     required this.mode,
-    this.servoMode = 'continuous_360',
     required this.servoCount,
     this.verifiedServoCount = 0,
     required this.hardwareConnected,
@@ -146,7 +124,6 @@ class Esp32Status {
     this.servoChannels = const [],
     this.angles = const {},
     this.targets = const {},
-    this.speeds = const {},
   });
 
   static Map<String, double> _parseAngleMap(dynamic raw) {
@@ -226,9 +203,6 @@ class Esp32Status {
     final mode = json['mode'] is String
         ? (json['mode'] as String).trim()
         : 'manual';
-    final servoMode = json['servo_mode'] is String
-        ? (json['servo_mode'] as String).trim()
-        : 'continuous_360';
     final servoCount = json['servo_count'] is num
         ? (json['servo_count'] as num).toInt()
         : 4;
@@ -279,7 +253,6 @@ class Esp32Status {
       ssid: ssid,
       ip: ip,
       mode: mode,
-      servoMode: servoMode,
       servoCount: servoCount,
       verifiedServoCount: verifiedCount,
       hardwareConnected: hardwareConnected,
@@ -295,7 +268,6 @@ class Esp32Status {
       servoChannels: channels,
       angles: _parseAngleMap(json['angles']),
       targets: _parseAngleMap(json['targets']),
-      speeds: _parseAngleMap(json['speeds']),
     );
   }
 }
@@ -498,53 +470,14 @@ class Esp32Service extends ChangeNotifier {
   }
 
   /// Sends the sequential ESP32 startup self-test command.
-  Future<CommandResult> startSelfTest({int dwellMs = 250}) async {
-    return sendCommand({'type': 'self_test', 'dwell_ms': dwellMs});
-  }
-
-  /// Sends a neutral stop command for all motors (`type: home` in firmware).
-  Future<CommandResult> sendStopAll() async {
-    cancelPendingJoystickCommands();
-    return sendCommand({'type': 'home'});
-  }
-
-  /// Sends a continuous-rotation speed, direction & timed duration command
-  /// using the firmware's legacy `angle` speed-direction encoding (90 = stop,
-  /// >90 = CW, <90 = CCW). `speed: 0` is sent for explicit STOP.
-  Future<CommandResult> sendMotorSpeedCommand({
-    required String motorId,
-    required String jointKey,
-    required MotorDirection direction,
-    required int speedPercent,
-    int durationMs = 350,
-  }) {
-    final clampedSpeed = direction == MotorDirection.stop
-        ? 0
-        : speedPercent.clamp(0, 100);
-    final motor = ContinuousServoMotor(
-      motorId: motorId,
-      jointName: jointKey,
-      gpioPin: 0,
-      direction: clampedSpeed == 0 ? MotorDirection.stop : direction,
-      speedPercent: clampedSpeed.toDouble(),
-      isRunning: clampedSpeed > 0 && direction != MotorDirection.stop,
-    );
+  Future<CommandResult> startSelfTest({
+    int delta = 3,
+    int dwellMs = 250,
+  }) async {
     return sendCommand({
-      'type': 'servo',
-      'motor': motorId,
-      'servo': jointKey,
-      'angle': motor.toLegacySpeedAngle(),
-      'speed': clampedSpeed,
-      'duration_ms': durationMs.clamp(50, 2000),
-    });
-  }
-
-  /// Sends a timed gripper command (`open`, `close`, or `stop`).
-  Future<CommandResult> sendGripperCommand({required String action}) {
-    return sendCommand({
-      'type': 'gripper',
-      'actuator': 'G1',
-      'action': action.toLowerCase(),
+      'type': 'self_test',
+      'delta': delta,
+      'dwell_ms': dwellMs,
     });
   }
 

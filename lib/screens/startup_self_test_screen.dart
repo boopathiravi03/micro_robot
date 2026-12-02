@@ -29,10 +29,10 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
   static const Color _muted = Color(0xFF94A3B8);
 
   static const List<({String id, String label, String doneText})> _servos = [
-    (id: 'J1', label: 'J1 Base', doneText: 'BASE MOTOR TEST COMPLETED'),
-    (id: 'J2', label: 'J2 Shoulder', doneText: 'SHOULDER MOTOR TEST COMPLETED'),
-    (id: 'J3', label: 'J3 Elbow', doneText: 'ELBOW MOTOR TEST COMPLETED'),
-    (id: 'G1', label: 'G1 Gripper', doneText: 'GRIPPER MOTOR TEST COMPLETED'),
+    (id: 'J1', label: 'J1 Base', doneText: 'BASE TEST COMPLETED'),
+    (id: 'J2', label: 'J2 Shoulder', doneText: 'SHOULDER TEST COMPLETED'),
+    (id: 'J3', label: 'J3 Elbow', doneText: 'ELBOW TEST COMPLETED'),
+    (id: 'G1', label: 'G1 Gripper', doneText: 'GRIPPER TEST COMPLETED'),
   ];
 
   static const Duration _startupTimeout = Duration(seconds: 25);
@@ -144,7 +144,7 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
       _statusMessage = 'Sending sequential self-test command...';
     });
 
-    final startRes = await esp32.startSelfTest(dwellMs: 250);
+    final startRes = await esp32.startSelfTest(delta: 3, dwellMs: 250);
     if (!mounted) return;
 
     if (!startRes.success) {
@@ -525,7 +525,7 @@ class _StartupSelfTestScreenState extends State<StartupSelfTestScreen> {
         ),
         const SizedBox(height: 8),
         const Text(
-          'Command response only · Continuous servos have no position feedback',
+          'Startup command sequence completed (no physical position sensor)',
           textAlign: TextAlign.center,
           style: TextStyle(color: _blue, fontSize: 13),
         ),
