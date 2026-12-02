@@ -337,11 +337,13 @@ class Esp32Service extends ChangeNotifier {
   Map<String, dynamic>? _pendingJoystickPayload;
   Completer<CommandResult>? _pendingJoystickCompleter;
   bool _joystickReleasePending = false;
+  DateTime? _lastJoystickStopAt;
 
   bool _elbowInFlight = false;
   Map<String, dynamic>? _pendingElbowPayload;
   Completer<CommandResult>? _pendingElbowCompleter;
   bool _elbowStopPending = false;
+  DateTime? _lastElbowStopAt;
 
   String get baseUrl => 'http://$ipAddress';
 
@@ -707,6 +709,13 @@ class Esp32Service extends ChangeNotifier {
           ),
         );
       }
+      if (_lastElbowStopAt != null) {
+        final dtMs = DateTime.now().difference(_lastElbowStopAt!).inMilliseconds;
+        debugPrint(
+          '[Esp32Service] Later Elbow movement after stop (dt=${dtMs}ms): $payload',
+        );
+        _lastElbowStopAt = null;
+      }
       debugPrint('[Esp32Service] Elbow movement queued: $payload');
       _pendingElbowPayload = Map<String, dynamic>.from(payload);
       _pendingElbowCompleter ??= Completer<CommandResult>();
@@ -733,14 +742,31 @@ class Esp32Service extends ChangeNotifier {
         _elbowStopPending = isStop;
 
         final result = await sendCommand(payload);
-        if (isStop && _pendingElbowPayload == null) {
-          _elbowStopPending = false;
+        if (isStop) {
+          _lastElbowStopAt = DateTime.now();
+          if (_pendingElbowPayload == null) {
+            _elbowStopPending = false;
+          }
         }
         if (completer != null && !completer.isCompleted) {
           completer.complete(result);
         }
       }
     } finally {
+      final leftover = _pendingElbowCompleter;
+      _pendingElbowPayload = null;
+      _pendingElbowCompleter = null;
+      if (leftover != null && !leftover.isCompleted) {
+        leftover.complete(
+          const CommandResult(
+            success: false,
+            accepted: false,
+            executed: false,
+            errorCode: 'not_connected',
+            message: 'ESP32 disconnected before queued Elbow command ran.',
+          ),
+        );
+      }
       _elbowStopPending = false;
       _elbowInFlight = false;
     }
@@ -819,6 +845,15 @@ class Esp32Service extends ChangeNotifier {
           ),
         );
       }
+      if (_lastJoystickStopAt != null) {
+        final dtMs = DateTime.now()
+            .difference(_lastJoystickStopAt!)
+            .inMilliseconds;
+        debugPrint(
+          '[Esp32Service] Later joystick movement after stop (dt=${dtMs}ms): $payload',
+        );
+        _lastJoystickStopAt = null;
+      }
       debugPrint('[Esp32Service] Joystick movement queued: $payload');
       _pendingJoystickPayload = Map<String, dynamic>.from(payload);
       _pendingJoystickCompleter ??= Completer<CommandResult>();
@@ -848,14 +883,31 @@ class Esp32Service extends ChangeNotifier {
         _joystickReleasePending = isRelease;
 
         final result = await sendCommand(payload);
-        if (isRelease && _pendingJoystickPayload == null) {
-          _joystickReleasePending = false;
+        if (isRelease) {
+          _lastJoystickStopAt = DateTime.now();
+          if (_pendingJoystickPayload == null) {
+            _joystickReleasePending = false;
+          }
         }
         if (completer != null && !completer.isCompleted) {
           completer.complete(result);
         }
       }
     } finally {
+      final leftover = _pendingJoystickCompleter;
+      _pendingJoystickPayload = null;
+      _pendingJoystickCompleter = null;
+      if (leftover != null && !leftover.isCompleted) {
+        leftover.complete(
+          const CommandResult(
+            success: false,
+            accepted: false,
+            executed: false,
+            errorCode: 'not_connected',
+            message: 'ESP32 disconnected before queued joystick command ran.',
+          ),
+        );
+      }
       _joystickReleasePending = false;
       _joystickInFlight = false;
     }
@@ -883,15 +935,26 @@ class Esp32Service extends ChangeNotifier {
     try {
       await _bindWifiNetworkIfAndroid();
 
+      final encodedBody = jsonEncode(command);
+      if (type == 'stop' ||
+          type == 'joystick' ||
+          type == 'servo' ||
+          type == 'gripper') {
+        debugPrint('[Esp32Service] HTTP POST /control ($type): $encodedBody');
+      }
+
       final response = await _client
           .post(
             Uri.parse('$baseUrl/control'),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(command),
+            body: encodedBody,
           )
           .timeout(const Duration(seconds: 3));
 
-      if (type == 'stop' || type == 'joystick' || type == 'servo') {
+      if (type == 'stop' ||
+          type == 'joystick' ||
+          type == 'servo' ||
+          type == 'gripper') {
         debugPrint(
           '[Esp32Service] HTTP response ($type): status=${response.statusCode} body=${response.body}',
         );

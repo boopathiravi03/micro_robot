@@ -67,18 +67,22 @@ class _CustomJoystickState extends State<CustomJoystick> {
       builder: (context, constraints) {
         final size = Size(constraints.maxWidth, constraints.maxHeight);
 
-        return GestureDetector(
-          onPanStart: widget.enabled
-              ? (details) => updatePosition(details.localPosition, size)
-              : null,
-          onPanUpdate: widget.enabled
-              ? (details) => updatePosition(details.localPosition, size)
-              : null,
-          onPanEnd: widget.enabled ? (_) => reset() : null,
-          onPanCancel: widget.enabled ? () => reset() : null,
-          child: CustomPaint(
-            size: size,
-            painter: JoystickPainter(position, enabled: widget.enabled),
+        return Listener(
+          onPointerUp: widget.enabled ? (_) => reset() : null,
+          onPointerCancel: widget.enabled ? (_) => reset() : null,
+          child: GestureDetector(
+            onPanStart: widget.enabled
+                ? (details) => updatePosition(details.localPosition, size)
+                : null,
+            onPanUpdate: widget.enabled
+                ? (details) => updatePosition(details.localPosition, size)
+                : null,
+            onPanEnd: widget.enabled ? (_) => reset() : null,
+            onPanCancel: widget.enabled ? () => reset() : null,
+            child: CustomPaint(
+              size: size,
+              painter: JoystickPainter(position, enabled: widget.enabled),
+            ),
           ),
         );
       },

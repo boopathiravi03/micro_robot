@@ -167,6 +167,29 @@ void setAllTargets(const int angles[SERVO_COUNT]) {
   motionActive = !allAtTarget();
 }
 
+void stopJointAtCurrentPosition(int index, const char* source) {
+  if (index < 0 || index >= SERVO_COUNT) return;
+  const int prevCurrent = currentAngle[index];
+  const int prevTarget = targetAngle[index];
+  targetAngle[index] = currentAngle[index];
+  stopIssued[index] = true;
+  if (servoAttached[index]) {
+    servos[index].detach();
+    servoAttached[index] = false;
+  }
+  Serial.printf(
+    "[%s] %s GPIO %d before(current=%d target=%d) -> after(current=%d target=%d) attached=%s\n",
+    source,
+    JOINT_CONFIGS[index].motorId,
+    JOINT_CONFIGS[index].gpioPin,
+    prevCurrent,
+    prevTarget,
+    currentAngle[index],
+    targetAngle[index],
+    servoAttached[index] ? "yes" : "no"
+  );
+}
+
 void updateMotion() {
   if (!ENABLE_SERVO_OUTPUT || emergencyStopped || !motionActive) return;
 
@@ -177,7 +200,21 @@ void updateMotion() {
   bool moving = false;
   for (int i = 0; i < SERVO_COUNT; i++) {
     if (stopIssued[i]) {
+      const bool hadMismatch = (targetAngle[i] != currentAngle[i]);
       targetAngle[i] = currentAngle[i];
+      if (servoAttached[i]) {
+        servos[i].detach();
+        servoAttached[i] = false;
+      }
+      if (hadMismatch && anyStopIssued) {
+        Serial.printf(
+          "[MOTION_AFTER_STOP] dt_ms=%lu %s GPIO %d clamped target=current=%d attached=no\n",
+          now - lastStopTime,
+          JOINT_CONFIGS[i].motorId,
+          JOINT_CONFIGS[i].gpioPin,
+          currentAngle[i]
+        );
+      }
       continue;
     }
     bool jointMoved = false;
@@ -210,9 +247,30 @@ void updateMotion() {
   motionActive = moving;
 }
 
-void holdJoystickAtCurrentPosition() {
-  targetAngle[0] = currentAngle[0];
-  targetAngle[1] = currentAngle[1];
+void stopJoystickAtNeutral(const char* source) {
+  for (int i = 0; i < 2; i++) {
+    const int prevCurrent = currentAngle[i];
+    const int prevTarget = targetAngle[i];
+    const int neutralAngle = clampAngle(i, static_cast<int>(JOINT_CONFIGS[i].safeStartupAngle));
+    currentAngle[i] = neutralAngle;
+    targetAngle[i] = neutralAngle;
+    stopIssued[i] = true;
+    attachServo(i);
+    if (servoAttached[i]) {
+      servos[i].write(neutralAngle);
+    }
+    Serial.printf(
+      "[%s] %s GPIO %d before(current=%d target=%d) -> neutral(current=%d target=%d) attached=%s\n",
+      source,
+      JOINT_CONFIGS[i].motorId,
+      JOINT_CONFIGS[i].gpioPin,
+      prevCurrent,
+      prevTarget,
+      currentAngle[i],
+      targetAngle[i],
+      servoAttached[i] ? "yes" : "no"
+    );
+  }
   joystickActive = false;
   motionActive = !allAtTarget();
 }
@@ -221,16 +279,9 @@ void updateJoystickTimeout() {
   if (!joystickActive || emergencyStopped || selfTestActive || !ENABLE_SERVO_OUTPUT) return;
 
   if (millis() - lastJoystickCommandTime >= JOYSTICK_TIMEOUT_MS) {
-    holdJoystickAtCurrentPosition();
-    Serial.printf(
-      "[JOYSTICK_TIMEOUT] J1(GPIO %d)=%d(att=%s) J2(GPIO %d)=%d(att=%s) holding current position\n",
-      JOINT_CONFIGS[0].gpioPin,
-      currentAngle[0],
-      servoAttached[0] ? "yes" : "no",
-      JOINT_CONFIGS[1].gpioPin,
-      currentAngle[1],
-      servoAttached[1] ? "yes" : "no"
-    );
+    stopJoystickAtNeutral("JOYSTICK_TIMEOUT");
+    anyStopIssued = true;
+    lastStopTime = millis();
   }
 }
 
@@ -590,6 +641,13 @@ void handleControl() {
       }
     }
 
+    Serial.printf(
+      "[STOP_IN] self_test_active=%s joystickActive=%s motionActive=%s\n",
+      selfTestActive ? "true" : "false",
+      joystickActive ? "true" : "false",
+      motionActive ? "true" : "false"
+    );
+
     if (selfTestActive) {
       selfTestActive = false;
       selfTestState = "stopped";
@@ -600,24 +658,7 @@ void handleControl() {
 
     for (int i = 0; i < SERVO_COUNT; i++) {
       if (stopMask[i]) {
-        const int prevCurrent = currentAngle[i];
-        const int prevTarget = targetAngle[i];
-        targetAngle[i] = currentAngle[i];
-        stopIssued[i] = true;
-        attachServo(i);
-        if (servoAttached[i]) {
-          servos[i].write(currentAngle[i]);
-        }
-        Serial.printf(
-          "[STOP] %s GPIO %d before(current=%d target=%d) -> after(current=%d target=%d) attached=%s\n",
-          JOINT_CONFIGS[i].motorId,
-          JOINT_CONFIGS[i].gpioPin,
-          prevCurrent,
-          prevTarget,
-          currentAngle[i],
-          targetAngle[i],
-          servoAttached[i] ? "yes" : "no"
-        );
+        stopJointAtCurrentPosition(i, "STOP");
       }
     }
 
@@ -792,6 +833,13 @@ void handleControl() {
     int angle = open
         ? static_cast<int>(GRIPPER_OPEN_ANGLE)
         : static_cast<int>(GRIPPER_CLOSE_ANGLE);
+    if (anyStopIssued) {
+      Serial.printf(
+        "[CMD_AFTER_STOP] type=gripper motor=G1 dt_ms=%lu open=%s\n",
+        millis() - lastStopTime,
+        open ? "true" : "false"
+      );
+    }
     joystickActive = false;
     stopIssued[3] = false;
     setTarget(3, angle);
@@ -862,36 +910,13 @@ void handleControl() {
     );
 
     if (fabs(rawX) < 5.0f && fabs(rawY) < 5.0f) {
-      const int prevJ1Target = targetAngle[0];
-      const int prevJ2Target = targetAngle[1];
-      holdJoystickAtCurrentPosition();
-      stopIssued[0] = true;
-      stopIssued[1] = true;
+      stopJoystickAtNeutral("JOYSTICK_NEUTRAL");
       anyStopIssued = true;
       lastStopTime = millis();
-      attachServo(0);
-      attachServo(1);
-      if (servoAttached[0]) servos[0].write(currentAngle[0]);
-      if (servoAttached[1]) servos[1].write(currentAngle[1]);
       lastCommand = "joystick:neutral";
       lastCommandTime = lastStopTime;
 
-      Serial.printf(
-        "[JOYSTICK_NEUTRAL] J1(GPIO %d) cur=%d prevTarget=%d->%d(att=%s) J2(GPIO %d) cur=%d prevTarget=%d->%d(att=%s) estop=%s\n",
-        JOINT_CONFIGS[0].gpioPin,
-        currentAngle[0],
-        prevJ1Target,
-        targetAngle[0],
-        servoAttached[0] ? "yes" : "no",
-        JOINT_CONFIGS[1].gpioPin,
-        currentAngle[1],
-        prevJ2Target,
-        targetAngle[1],
-        servoAttached[1] ? "yes" : "no",
-        emergencyStopped ? "true" : "false"
-      );
-
-      sendResult(200, true, "Joystick neutral: holding current position", true, ENABLE_SERVO_OUTPUT);
+      sendResult(200, true, "Joystick neutral: motors updated to 0, 0 (neutral)", true, ENABLE_SERVO_OUTPUT);
       return;
     }
 

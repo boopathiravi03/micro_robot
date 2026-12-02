@@ -3071,4 +3071,71 @@ void main() {
       expect(sentPayloads.length, 2);
     },
   );
+
+  test(
+    'Queued STOP completers resolve cleanly if ESP32 disconnects mid-flight',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final gates = <Completer<http.Response>>[];
+
+      final client = MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/status') {
+          return http.Response(
+            jsonEncode({
+              'online': true,
+              'device': 'Micro Robot',
+              'ip': '192.168.4.1',
+              'servo_count': 4,
+              'hardware_connected': false,
+              'servo_output_enabled': true,
+              'emergency_stop': false,
+            }),
+            200,
+          );
+        }
+        final gate = Completer<http.Response>();
+        gates.add(gate);
+        return gate.future;
+      });
+
+      final esp32 = Esp32Service(client: client);
+      await esp32.connect();
+
+      final joyMove = esp32.sendJoystickCommand({
+        'type': 'joystick',
+        'x': 0.8,
+        'y': 0.0,
+        'speed': 50,
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      final stopJoy = esp32.stopMotors(const ['J1', 'J2']);
+
+      // Simulate HTTP 500 dropping connection on the in-flight movement.
+      gates[0].complete(http.Response('Server Error', 500));
+
+      expect((await joyMove).success, isFalse);
+      final stopJoyResult = await stopJoy;
+      expect(stopJoyResult.success, isFalse);
+      expect(stopJoyResult.errorCode, 'not_connected');
+
+      // Reconnect and verify the same for Elbow queue.
+      await esp32.connect();
+      final elbowMove = esp32.sendElbowCommand({
+        'type': 'servo',
+        'motor': 'J3',
+        'angle': 115,
+        'speed': 50,
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      final stopElbow = esp32.stopMotor('J3');
+      gates[1].complete(http.Response('Server Error', 500));
+
+      expect((await elbowMove).success, isFalse);
+      final stopElbowResult = await stopElbow;
+      expect(stopElbowResult.success, isFalse);
+      expect(stopElbowResult.errorCode, 'not_connected');
+    },
+  );
 }

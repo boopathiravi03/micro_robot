@@ -195,12 +195,12 @@ class _JoystickScreenState extends State<JoystickScreen>
     RobotProvider robot,
     Esp32Service esp32,
   ) async {
-    _joystickSessionEpoch++;
+    final releaseEpoch = ++_joystickSessionEpoch;
     _joystickHeld = false;
     _stopJoystickHeartbeat();
     _lastPrimarySentAt = null;
     debugPrint(
-      '[JoystickScreen] Joystick released (epoch=$_joystickSessionEpoch)',
+      '[JoystickScreen] Joystick released (epoch=$releaseEpoch)',
     );
     if (mounted && (baseX != 0 || shoulderY != 0)) {
       setState(() {
@@ -216,12 +216,34 @@ class _JoystickScreenState extends State<JoystickScreen>
       return;
     }
 
+    final neutralPayload = _buildJoystickPayload(Offset.zero);
     if (robot.isDemoMode) {
-      present.recordAcceptedCommand(_buildJoystickPayload(Offset.zero));
+      present.recordAcceptedCommand(neutralPayload);
       return;
     }
 
     if (!esp32.connected) return;
+
+    debugPrint(
+      '[JoystickScreen] Sending neutral (0, 0) joystick coordinates (epoch=$releaseEpoch)',
+    );
+    final neutralResult = await esp32.sendJoystickCommand(neutralPayload);
+    if (neutralResult.success && !robot.emergencyStopped) {
+      present.recordAcceptedCommand(neutralPayload);
+    } else if (!neutralResult.success &&
+        neutralResult.errorCode != 'superseded_by_release' &&
+        neutralResult.errorCode != 'cancelled' &&
+        mounted) {
+      showCommandFeedback(context, neutralResult);
+    }
+
+    if (!mounted ||
+        releaseEpoch != _joystickSessionEpoch ||
+        _joystickHeld ||
+        robot.emergencyStopped ||
+        !esp32.connected) {
+      return;
+    }
 
     debugPrint('[JoystickScreen] Sending STOP for J1, J2');
     final result = await esp32.stopMotors(const ['J1', 'J2']);
@@ -287,6 +309,13 @@ class _JoystickScreenState extends State<JoystickScreen>
     );
     final result = await esp32.sendJoystickCommand(payload);
 
+    if (_joystickSessionEpoch != epoch) {
+      debugPrint(
+        '[JoystickScreen] Stale joystick response after release (sentEpoch=$epoch currentEpoch=$_joystickSessionEpoch)',
+      );
+      return;
+    }
+
     if (result.success && !robot.emergencyStopped) {
       present.recordAcceptedCommand(payload);
     } else if (!result.success &&
@@ -349,6 +378,13 @@ class _JoystickScreenState extends State<JoystickScreen>
       '[JoystickScreen] Sending Elbow J3 movement (epoch=$epoch): $payload',
     );
     final result = await esp32.sendElbowCommand(payload);
+
+    if (_elbowSessionEpoch != epoch) {
+      debugPrint(
+        '[JoystickScreen] Stale Elbow J3 response after release (sentEpoch=$epoch currentEpoch=$_elbowSessionEpoch)',
+      );
+      return;
+    }
 
     if (result.success && !robot.emergencyStopped) {
       robot.updateAngle('Elbow', nextAngle);
